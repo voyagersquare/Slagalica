@@ -33,6 +33,7 @@ private:
     std::shared_ptr<const Snapshot> snap;
     const SampleData* peaksSource = nullptr;
     std::vector<std::pair<float, float>> peaks;
+    juce::Path wavePath;
 
     int draggingMarker = -1;
     double lastPlayhead = -1.0;

@@ -8,6 +8,7 @@ constexpr int markerBarHeight = 16;
 
 WaveformView::WaveformView (SlagalicaProcessor& p) : processor (p)
 {
+    setOpaque (true);
     refresh();
 }
 
@@ -47,6 +48,7 @@ void WaveformView::resized()
 void WaveformView::rebuildPeaks()
 {
     peaks.clear();
+    wavePath.clear();
     peaksSource = snap != nullptr ? snap->sample.get() : nullptr;
 
     if (peaksSource == nullptr || getWidth() <= 0)
@@ -73,6 +75,21 @@ void WaveformView::rebuildPeaks()
 
         peaks[(size_t) x] = { lo, hi };
     }
+
+    // Closed outline of the waveform (top edge left to right, bottom edge back).
+    const auto wave = getWaveArea();
+    const float midY = (float) wave.getCentreY();
+    const float halfH = wave.getHeight() * 0.46f;
+
+    for (int x = 0; x < width; ++x)
+    {
+        const float y = midY - peaks[(size_t) x].second * halfH;
+        if (x == 0) wavePath.startNewSubPath ((float) x, y);
+        else        wavePath.lineTo ((float) x, y);
+    }
+    for (int x = width - 1; x >= 0; --x)
+        wavePath.lineTo ((float) x, juce::jmax (midY + 0.5f, midY - peaks[(size_t) x].first * halfH));
+    wavePath.closeSubPath();
 }
 
 float WaveformView::sampleToX (double sample) const
@@ -127,18 +144,26 @@ int WaveformView::sliceAt (int sample) const
 
 void WaveformView::paint (juce::Graphics& g)
 {
+    using LF = SlagalicaLookAndFeel;
     const auto bounds = getLocalBounds();
     const auto wave = getWaveArea();
 
-    g.setColour (Colours::display);
-    g.fillRoundedRectangle (bounds.toFloat(), 4.0f);
+    g.fillAll (Colours::display);
+
+    // Faint grid.
+    g.setColour (Colours::cyan.withAlpha (0.05f));
+    for (int x = 0; x < getWidth(); x += 24)
+        g.drawVerticalLine (x, (float) wave.getY(), (float) wave.getBottom());
+    for (int y = wave.getY(); y < wave.getBottom(); y += 24)
+        g.drawHorizontalLine (y, 0.0f, (float) getWidth());
 
     if (snap == nullptr || snap->sample == nullptr)
     {
+        LF::drawGlowText (g, "// POVUCI AUDIO DATOTEKU OVDJE ILI KLIKNI LOAD", bounds.toFloat().translated (0.0f, -10.0f),
+                          juce::Justification::centred, LF::monoFont (17.0f, true), Colours::cyan);
         g.setColour (Colours::textDim);
-        g.setFont (juce::FontOptions (16.0f));
-        g.drawText ("Povuci audio datoteku ovdje ili klikni LOAD  (WAV, AIFF, FLAC, MP3, OGG)",
-                    bounds, juce::Justification::centred);
+        g.setFont (LF::monoFont (12.0f));
+        g.drawText ("WAV  AIFF  FLAC  MP3  OGG", bounds.translated (0, 16), juce::Justification::centred);
         return;
     }
 
@@ -152,52 +177,71 @@ void WaveformView::paint (juce::Graphics& g)
         auto region = juce::Rectangle<float> (x0, (float) wave.getY(), x1 - x0, (float) wave.getHeight());
 
         if (i == playingSlice)
-            g.setColour (Colours::accent.withAlpha (0.22f));
-        else
-            g.setColour ((i % 2 == 0) ? juce::Colour (0xff17202a) : juce::Colour (0xff111820));
-
-        g.fillRect (region);
+        {
+            juce::ColourGradient hot (Colours::magenta.withAlpha (0.30f), 0.0f, region.getY(),
+                                      Colours::magenta.withAlpha (0.05f), 0.0f, region.getBottom(), false);
+            g.setGradientFill (hot);
+            g.fillRect (region);
+        }
+        else if (i % 2 == 1)
+        {
+            g.setColour (Colours::cyan.withAlpha (0.025f));
+            g.fillRect (region);
+        }
     }
 
-    // Centre line and waveform.
+    // Centre line.
     const float midY = (float) wave.getCentreY();
-    const float halfH = wave.getHeight() * 0.46f;
-
-    g.setColour (Colours::panelBorder);
+    g.setColour (Colours::cyan.withAlpha (0.18f));
     g.drawHorizontalLine ((int) midY, 0.0f, (float) getWidth());
 
-    g.setColour (juce::Colour (0xff8fd3ff));
-    for (int x = 0; x < (int) peaks.size(); ++x)
+    // Waveform: glow, then a cyan -> magenta fill.
+    if (! wavePath.isEmpty())
     {
-        const auto [lo, hi] = peaks[(size_t) x];
-        const float y0 = midY - hi * halfH;
-        const float y1 = midY - lo * halfH;
-        g.drawVerticalLine (x, y0, juce::jmax (y0 + 1.0f, y1));
+        juce::ColourGradient grad (Colours::cyan, 0.0f, 0.0f, Colours::magenta, (float) getWidth(), 0.0f, false);
+        grad.addColour (0.5, Colours::violet);
+
+        g.setGradientFill (grad);
+        g.setOpacity (0.18f);
+        g.strokePath (wavePath, juce::PathStrokeType (5.0f));
+        g.setGradientFill (grad);
+        g.setOpacity (0.30f);
+        g.strokePath (wavePath, juce::PathStrokeType (2.5f));
+        g.setGradientFill (grad);
+        g.fillPath (wavePath);
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.strokePath (wavePath, juce::PathStrokeType (0.6f));
     }
 
     // Marker bar and markers.
-    g.setColour (Colours::panel.darker (0.3f));
+    g.setColour (Colours::panel);
     g.fillRect (bounds.withHeight (markerBarHeight));
+    g.setColour (Colours::cyan.withAlpha (0.3f));
+    g.drawHorizontalLine (markerBarHeight - 1, 0.0f, (float) getWidth());
 
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.setFont (LF::monoFont (11.0f, true));
     for (int i = 0; i < snap->numSlices(); ++i)
     {
         const float x = sampleToX (snap->sliceStarts[(size_t) i]);
         const float nextX = sampleToX (snap->sliceRange (i).getEnd());
         const bool hot = i == draggingMarker;
+        const auto neon = hot ? Colours::magenta : Colours::yellow;
 
-        g.setColour (hot ? Colours::orange : Colours::accent);
-        g.drawLine (x, (float) markerBarHeight, x, (float) getHeight(), hot ? 2.0f : 1.0f);
+        juce::Path line;
+        line.startNewSubPath (x, (float) markerBarHeight);
+        line.lineTo (x, (float) getHeight());
+        LF::strokeGlow (g, line, neon.withAlpha (hot ? 1.0f : 0.75f), hot ? 1.6f : 1.0f, 0.6f);
 
         juce::Path flag;
-        flag.addTriangle (x, 0.0f, x + 8.0f, 0.0f, x, (float) markerBarHeight - 2.0f);
+        flag.addTriangle (x, 0.0f, x + 9.0f, 0.0f, x, (float) markerBarHeight - 2.0f);
+        g.setColour (neon);
         g.fillPath (flag);
 
-        if (nextX - x > 14.0f)
+        if (nextX - x > 16.0f)
         {
-            g.setColour (Colours::text);
-            g.drawText (juce::String (i + 1), juce::Rectangle<float> (x + 8.0f, 0.0f, juce::jmin (40.0f, nextX - x - 8.0f),
-                                                                     (float) markerBarHeight),
+            g.setColour (i == playingSlice ? Colours::magenta : Colours::text);
+            g.drawText (juce::String (i + 1).paddedLeft ('0', 2),
+                        juce::Rectangle<float> (x + 10.0f, 0.0f, juce::jmin (40.0f, nextX - x - 10.0f), (float) markerBarHeight),
                         juce::Justification::centredLeft, false);
         }
     }
@@ -207,9 +251,15 @@ void WaveformView::paint (juce::Graphics& g)
     if (playhead >= 0.0)
     {
         const float x = sampleToX (playhead);
-        g.setColour (juce::Colours::white);
-        g.drawLine (x, (float) markerBarHeight, x, (float) getHeight(), 1.5f);
+        juce::Path line;
+        line.startNewSubPath (x, (float) markerBarHeight);
+        line.lineTo (x, (float) getHeight());
+        LF::strokeGlow (g, line, juce::Colours::white, 1.5f, 1.2f);
     }
+
+    // Neon frame.
+    g.setColour (Colours::cyan.withAlpha (0.25f));
+    g.drawRect (bounds, 1);
 }
 
 void WaveformView::mouseMove (const juce::MouseEvent& e)

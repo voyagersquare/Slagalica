@@ -4,6 +4,8 @@
 nasumične patterne. Pattern se vidi u pluginovom piano rollu i jednim potezom mišem (drag & drop)
 prebacuje u DAW kao MIDI.
 
+![Slagalica](docs/screenshot.png)
+
 ## Kako radi
 
 1. **Učitaj sample** – gumb `LOAD` ili povuci audio datoteku na plugin (WAV, AIFF, FLAC, MP3, OGG).

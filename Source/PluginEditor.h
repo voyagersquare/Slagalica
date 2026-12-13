@@ -26,6 +26,21 @@ public:
     }
 };
 
+// Thin CRT scanlines drawn over the whole interface. Does not take mouse clicks.
+class ScanlineOverlay : public juce::Component
+{
+public:
+    ScanlineOverlay() { setInterceptsMouseClicks (false, false); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.16f));
+        const auto clip = g.getClipBounds();
+        for (int y = clip.getY() - clip.getY() % 3; y < clip.getBottom(); y += 3)
+            g.fillRect (clip.getX(), y, clip.getWidth(), 1);
+    }
+};
+
 // The whole user interface, laid out at a fixed design size.
 // The editor scales it to the window size.
 class MainView : public juce::Component,
@@ -67,7 +82,8 @@ private:
         std::unique_ptr<ComboAttachment> attachment;
     };
 
-    void setupKnob (Knob&, const juce::String& paramId, const juce::String& text, const juce::String& tooltip);
+    void setupKnob (Knob&, const juce::String& paramId, const juce::String& text, const juce::String& tooltip,
+                    juce::Colour neon = Colours::cyan);
     void setupChoice (Choice&, const juce::String& paramId, const juce::String& text, const juce::String& tooltip);
     void setupButton (juce::TextButton&, const juce::String& text, const juce::String& tooltip);
     static void placeKnob (Knob&, juce::Rectangle<int> area);
@@ -117,6 +133,7 @@ private:
     juce::Viewport rollViewport;
     PianoRoll pianoRoll;
 
+    ScanlineOverlay scanlines;
     juce::Rectangle<int> headerArea, samplePanel, chopPanel, patternPanel, samplerPanel, rollPanel, toolbarArea;
     std::unique_ptr<juce::FileChooser> chooser;
     bool playingSample = false;
@@ -136,7 +153,7 @@ public:
 private:
     SlagalicaLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltips { this, 600 };
-    MainView view;
+    std::unique_ptr<MainView> view;   // made after the look-and-feel is set
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaEditor)
 };

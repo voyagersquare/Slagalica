@@ -10,17 +10,17 @@ MainView::MainView (SlagalicaProcessor& p)
     setupButton (loadButton, "LOAD", "Ucitaj audio datoteku (ili je povuci na plugin)");
     loadButton.onClick = [this] { openLoadDialog(); };
 
-    setupButton (previewButton, "PREVIEW", "Preslusaj pattern (Space). Kad DAW svira, prati njegov tempo i poziciju.");
+    setupButton (previewButton, "> PREVIEW", "Preslusaj pattern (Space). Kad DAW svira, prati njegov tempo i poziciju.");
     previewButton.setClickingTogglesState (true);
     previewButton.onClick = [this] { processor.setPreviewing (previewButton.getToggleState()); };
 
     setupButton (saveMidiButton, "SAVE MIDI", "Spremi pattern kao .mid datoteku");
     saveMidiButton.onClick = [this] { openSaveMidiDialog(); };
 
-    fileLabel.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    fileLabel.setColour (juce::Label::textColourId, Colours::text);
-    infoLabel.setFont (juce::FontOptions (12.5f));
-    infoLabel.setColour (juce::Label::textColourId, Colours::textDim);
+    fileLabel.setFont (SlagalicaLookAndFeel::monoFont (17.0f, true));
+    fileLabel.setColour (juce::Label::textColourId, Colours::cyan);
+    infoLabel.setFont (SlagalicaLookAndFeel::monoFont (12.0f));
+    infoLabel.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.6f));
     addAndMakeVisible (fileLabel);
     addAndMakeVisible (infoLabel);
     addAndMakeVisible (dragButton);
@@ -30,8 +30,13 @@ MainView::MainView (SlagalicaProcessor& p)
     // Chop
     setupChoice (chopMode, "chopMode", "CHOP MODE", "Equal: jednaki dijelovi. Lazy: rucni markeri / TAP. Transient: rezanje na udarcima.");
     setupChoice (slices, "slices", "SLICES", "Broj jednakih dijelova (Equal)");
-    setupKnob (sensitivity, "sensitivity", "SENS", "Osjetljivost detekcije transijenata");
+    setupKnob (sensitivity, "sensitivity", "SENS", "Osjetljivost detekcije transijenata", Colours::yellow);
 
+    for (auto* b : { &playSampleButton, &tapButton, &clearButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, Colours::yellow);
+        b->setColour (juce::TextButton::buttonOnColourId, Colours::yellow);
+    }
     setupButton (playSampleButton, "PLAY", "Sviraj cijeli sample (P)");
     playSampleButton.setClickingTogglesState (true);
     playSampleButton.onClick = [this] { togglePlaySample(); };
@@ -60,12 +65,11 @@ MainView::MainView (SlagalicaProcessor& p)
     randomizeButton.onClick = [this] { processor.randomize(); };
 
     setupButton (variateButton, "VARIATION", "Promijeni samo dio patterna (V). Koliko - odredjuje AMOUNT.");
-    variateButton.setColour (juce::TextButton::buttonColourId, Colours::accentDark);
+    variateButton.setColour (juce::TextButton::buttonColourId, Colours::magenta);
     variateButton.onClick = [this] { processor.variate(); };
 
     variationAmount.setTooltip ("Koliki dio patterna VARIATION mijenja");
-    variationAmount.setColour (juce::Slider::trackColourId, Colours::accentDark);
-    variationAmount.setColour (juce::Slider::backgroundColourId, Colours::display);
+    variationAmount.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
     variationAmount.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 100, 24);
     addAndMakeVisible (variationAmount);
     variationAttachment = std::make_unique<SliderAttachment> (processor.apvts, "variation", variationAmount);
@@ -78,15 +82,15 @@ MainView::MainView (SlagalicaProcessor& p)
     setupButton (redoButton, ">", "Sljedeci pattern (Ctrl+Y)");
     redoButton.onClick = [this] { processor.historyForward(); };
 
-    historyLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    historyLabel.setFont (SlagalicaLookAndFeel::monoFont (14.0f, true));
     historyLabel.setJustificationType (juce::Justification::centred);
-    historyLabel.setColour (juce::Label::textColourId, Colours::text);
+    historyLabel.setColour (juce::Label::textColourId, Colours::cyan);
     addAndMakeVisible (historyLabel);
 
     memoryLabel.setText ("MEMORY", juce::dontSendNotification);
-    memoryLabel.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+    memoryLabel.setFont (SlagalicaLookAndFeel::titleFont (11.0f));
     memoryLabel.setJustificationType (juce::Justification::centredRight);
-    memoryLabel.setColour (juce::Label::textColourId, Colours::textDim);
+    memoryLabel.setColour (juce::Label::textColourId, Colours::yellow);
     addAndMakeVisible (memoryLabel);
 
     for (int i = 0; i < SlagalicaProcessor::numSlots; ++i)
@@ -102,18 +106,24 @@ MainView::MainView (SlagalicaProcessor& p)
                 processor.recallSlot (i);
         };
         b.onRightClick = [this, i] { showSlotMenu (i); };
+        b.setColour (juce::TextButton::buttonColourId, Colours::violet);
+        b.setColour (juce::TextButton::buttonOnColourId, Colours::violet);
     }
 
     setupButton (unlockButton, "UNLOCK", "Otkljucaj sve korake. Korak zakljucas klikom na traku s brojevima taktova.");
     unlockButton.onClick = [this] { processor.clearLocks(); };
 
     // Sampler
-    setupKnob (volume, "volume", "VOLUME", "Glasnoca");
-    setupKnob (attack, "attack", "ATTACK", "Attack svakog slicea");
-    setupKnob (release, "release", "RELEASE", "Release nakon note-off");
-    setupKnob (bendRange, "bendRange", "BEND", "Pitch bend range u polutonovima. Pattern salje pitch preko pitch benda.");
-    setupKnob (rootNote, "rootNote", "ROOT", "Nota prvog slicea; ostali slijede kromatski prema gore");
+    setupKnob (volume, "volume", "VOLUME", "Glasnoca", Colours::magenta);
+    setupKnob (attack, "attack", "ATTACK", "Attack svakog slicea", Colours::magenta);
+    setupKnob (release, "release", "RELEASE", "Release nakon note-off", Colours::magenta);
+    setupKnob (bendRange, "bendRange", "BEND", "Pitch bend range u polutonovima. Pattern salje pitch preko pitch benda.", Colours::magenta);
+    setupKnob (rootNote, "rootNote", "ROOT", "Nota prvog slicea; ostali slijede kromatski prema gore", Colours::magenta);
 
+    monoButton.setColour (juce::TextButton::buttonColourId, Colours::magenta);
+    monoButton.setColour (juce::TextButton::buttonOnColourId, Colours::magenta);
+    oneShotButton.setColour (juce::TextButton::buttonColourId, Colours::magenta);
+    oneShotButton.setColour (juce::TextButton::buttonOnColourId, Colours::magenta);
     setupButton (monoButton, "MONO", "Novi slice prekida prethodni (klasicno za rezane breakove)");
     monoButton.setClickingTogglesState (true);
     monoAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "mono", monoButton);
@@ -127,6 +137,8 @@ MainView::MainView (SlagalicaProcessor& p)
     rollViewport.setScrollBarsShown (true, false);
     addAndMakeVisible (rollViewport);
 
+    addAndMakeVisible (scanlines);   // last, so it is drawn over everything
+
     processor.addChangeListener (this);
     refreshAll();
     startTimerHz (30);
@@ -137,8 +149,10 @@ MainView::~MainView()
     processor.removeChangeListener (this);
 }
 
-void MainView::setupKnob (Knob& k, const juce::String& paramId, const juce::String& text, const juce::String& tooltip)
+void MainView::setupKnob (Knob& k, const juce::String& paramId, const juce::String& text, const juce::String& tooltip,
+                          juce::Colour neon)
 {
+    k.slider.setColour (juce::Slider::rotarySliderFillColourId, neon);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 16);
     k.slider.setTooltip (tooltip);
     k.slider.setMouseDragSensitivity (180);
@@ -146,9 +160,9 @@ void MainView::setupKnob (Knob& k, const juce::String& paramId, const juce::Stri
     addAndMakeVisible (k.slider);
 
     k.label.setText (text, juce::dontSendNotification);
-    k.label.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+    k.label.setFont (SlagalicaLookAndFeel::titleFont (11.0f));
     k.label.setJustificationType (juce::Justification::centred);
-    k.label.setColour (juce::Label::textColourId, Colours::textDim);
+    k.label.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.75f));
     addAndMakeVisible (k.label);
 
     k.attachment = std::make_unique<SliderAttachment> (processor.apvts, paramId, k.slider);
@@ -164,8 +178,8 @@ void MainView::setupChoice (Choice& c, const juce::String& paramId, const juce::
     addAndMakeVisible (c.box);
 
     c.label.setText (text, juce::dontSendNotification);
-    c.label.setFont (juce::FontOptions (11.5f, juce::Font::bold));
-    c.label.setColour (juce::Label::textColourId, Colours::textDim);
+    c.label.setFont (SlagalicaLookAndFeel::titleFont (11.0f));
+    c.label.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.75f));
     addAndMakeVisible (c.label);
 
     c.attachment = std::make_unique<ComboAttachment> (processor.apvts, paramId, c.box);
@@ -194,36 +208,62 @@ void MainView::placeChoice (Choice& c, juce::Rectangle<int> area)
 //==============================================================================
 void MainView::paint (juce::Graphics& g)
 {
-    juce::ColourGradient bg (Colours::backgroundHi, 0.0f, 0.0f, Colours::background, 0.0f, (float) getHeight(), false);
-    g.setGradientFill (bg);
-    g.fillAll();
+    using LF = SlagalicaLookAndFeel;
+    LF::drawBackdrop (g, getLocalBounds());
 
-    // Brushed-metal stripes.
-    g.setColour (juce::Colours::white.withAlpha (0.015f));
-    for (int y = 0; y < getHeight(); y += 3)
-        g.drawHorizontalLine (y, 0.0f, (float) getWidth());
+    // Header strip with a neon underline.
+    {
+        auto strip = headerArea.toFloat().expanded (12.0f, 6.0f).withY (0.0f);
+        g.setColour (Colours::background.withAlpha (0.6f));
+        g.fillRect (strip.withBottom (headerArea.getBottom() + 4.0f));
 
-    // Logo.
-    auto logo = headerArea.withWidth (210);
-    g.setColour (Colours::accent);
-    g.setFont (juce::FontOptions (30.0f, juce::Font::bold));
-    g.drawText ("SLAGALICA", logo.removeFromTop (32), juce::Justification::centredLeft);
-    g.setColour (Colours::textDim);
-    g.setFont (juce::FontOptions (11.0f));
-    g.drawText ("CHOP  -  RANDOMIZE  -  DRAG", logo, juce::Justification::centredLeft);
+        juce::Path underline;
+        underline.startNewSubPath (0.0f, (float) headerArea.getBottom() + 4.0f);
+        underline.lineTo ((float) getWidth(), (float) headerArea.getBottom() + 4.0f);
+        juce::ColourGradient grad (Colours::cyan, 0.0f, 0.0f, Colours::magenta, (float) getWidth(), 0.0f, false);
+        g.setGradientFill (grad);
+        g.setOpacity (0.25f);
+        g.strokePath (underline, juce::PathStrokeType (5.0f));
+        g.setGradientFill (grad);
+        g.strokePath (underline, juce::PathStrokeType (1.2f));
+    }
 
-    SlagalicaLookAndFeel::drawPanel (g, samplePanel, "SAMPLE");
-    SlagalicaLookAndFeel::drawPanel (g, chopPanel, "CHOP");
-    SlagalicaLookAndFeel::drawPanel (g, patternPanel, "PATTERN");
-    SlagalicaLookAndFeel::drawPanel (g, samplerPanel, "SAMPLER");
-    SlagalicaLookAndFeel::drawPanel (g, rollPanel, "PIANO ROLL");
+    // Glitch logo: magenta and cyan copies offset behind the white title.
+    {
+        auto logo = headerArea.withWidth (230).toFloat();
+        auto titleArea = logo.removeFromTop (34.0f);
+        const auto font = LF::titleFont (30.0f);
+        g.setFont (font);
 
-    g.setColour (Colours::textDim);
-    g.setFont (juce::FontOptions (11.0f));
+        g.setColour (Colours::magenta.withAlpha (0.8f));
+        g.drawText ("SLAGALICA", titleArea.translated (-2.0f, 1.0f), juce::Justification::centredLeft, false);
+        g.setColour (Colours::cyan.withAlpha (0.8f));
+        g.drawText ("SLAGALICA", titleArea.translated (2.0f, -1.0f), juce::Justification::centredLeft, false);
+        LF::drawGlowText (g, "SLAGALICA", titleArea, juce::Justification::centredLeft, font, juce::Colours::white);
+
+        // A glitch slice through the title.
+        g.setColour (Colours::cyan.withAlpha (0.55f));
+        g.fillRect (titleArea.getX() + 60.0f, titleArea.getY() + 19.0f, 70.0f, 2.0f);
+        g.setColour (Colours::magenta.withAlpha (0.55f));
+        g.fillRect (titleArea.getX() + 130.0f, titleArea.getY() + 9.0f, 40.0f, 1.5f);
+
+        g.setColour (Colours::yellow);
+        g.setFont (LF::monoFont (11.0f, true));
+        g.drawText ("CHOP // RANDOMIZE // DRAG", logo, juce::Justification::centredLeft, false);
+    }
+
+    LF::drawPanel (g, samplePanel, "SAMPLE", Colours::cyan);
+    LF::drawPanel (g, chopPanel, "CHOP", Colours::yellow);
+    LF::drawPanel (g, patternPanel, "PATTERN", Colours::cyan);
+    LF::drawPanel (g, samplerPanel, "SAMPLER", Colours::magenta);
+    LF::drawPanel (g, rollPanel, "PIANO ROLL", Colours::violet);
+
+    g.setColour (Colours::text.withAlpha (0.45f));
+    g.setFont (LF::monoFont (10.5f));
     g.drawText ("klik = sviraj slice   dvoklik = novi marker   povuci marker = pomakni   desni klik = obrisi",
-                samplePanel.withHeight (20).withTrimmedLeft (90).withTrimmedRight (12), juce::Justification::centredRight);
-    g.drawText ("klik = dodaj / obrisi notu   povuci = pomakni   kotacic = pitch   desni klik = pitch 0   klik na brojeve taktova = zakljucaj korak",
-                rollPanel.withHeight (20).withTrimmedLeft (110).withTrimmedRight (12), juce::Justification::centredRight);
+                samplePanel.withHeight (18).withTrimmedLeft (130).withTrimmedRight (40), juce::Justification::centredRight);
+    g.drawText ("klik = dodaj/obrisi notu   povuci = pomakni   kotacic = pitch   desni klik = pitch 0   klik na brojeve taktova = lock",
+                rollPanel.withHeight (18).withTrimmedLeft (150).withTrimmedRight (40), juce::Justification::centredRight);
 }
 
 void MainView::resized()
@@ -250,7 +290,7 @@ void MainView::resized()
 
     area.removeFromTop (8);
     samplePanel = area.removeFromTop (210);
-    waveform.setBounds (samplePanel.reduced (10).withTrimmedTop (14));
+    waveform.setBounds (samplePanel.reduced (12).withTrimmedTop (14));
 
     area.removeFromTop (8);
     auto controls = area.removeFromTop (164);
@@ -309,7 +349,7 @@ void MainView::resized()
 
     area.removeFromTop (8);
     rollPanel = area;
-    auto rollInner = rollPanel.reduced (10).withTrimmedTop (14);
+    auto rollInner = rollPanel.reduced (12).withTrimmedTop (14);
 
     toolbarArea = rollInner.removeFromTop (34);
     {
@@ -337,6 +377,7 @@ void MainView::resized()
 
     rollInner.removeFromTop (6);
     rollViewport.setBounds (rollInner);
+    scanlines.setBounds (getLocalBounds());
 
     const int contentHeight = pianoRoll.getIdealHeight (rollViewport.getHeight());
     const int scrollbar = contentHeight > rollViewport.getHeight() ? rollViewport.getScrollBarThickness() : 0;
@@ -355,18 +396,18 @@ void MainView::refreshAll()
 
     if (snap->sample != nullptr)
     {
-        fileLabel.setText (snap->sample->name, juce::dontSendNotification);
-        infoLabel.setText (juce::String (snap->sample->sampleRate, 0) + " Hz   |   "
-                               + juce::String (snap->sample->getLengthSeconds(), 2) + " s   |   "
-                               + juce::String (snap->numSlices()) + " slices ("
-                               + SlagalicaProcessor::noteName (processor.getRootNote()) + " - "
-                               + SlagalicaProcessor::noteName (processor.getRootNote() + juce::jmax (0, snap->numSlices() - 1)) + ")   |   "
-                               + juce::String (snap->pattern.notes.size()) + " nota",
+        fileLabel.setText ("> " + snap->sample->name.toUpperCase(), juce::dontSendNotification);
+        infoLabel.setText (juce::String (snap->sample->sampleRate, 0) + "HZ // "
+                               + juce::String (snap->sample->getLengthSeconds(), 2) + "S // "
+                               + juce::String (snap->numSlices()) + " SLICES "
+                               + SlagalicaProcessor::noteName (processor.getRootNote()) + "-"
+                               + SlagalicaProcessor::noteName (processor.getRootNote() + juce::jmax (0, snap->numSlices() - 1)) + " // "
+                               + juce::String (snap->pattern.notes.size()) + " NOTES",
                            juce::dontSendNotification);
     }
     else
     {
-        fileLabel.setText ("Nema samplea", juce::dontSendNotification);
+        fileLabel.setText ("> NO SIGNAL_", juce::dontSendNotification);
         infoLabel.setText ("Ucitaj WAV / AIFF / FLAC / MP3 / OGG", juce::dontSendNotification);
     }
 
@@ -556,10 +597,12 @@ void MainView::openSaveMidiDialog()
 
 //==============================================================================
 SlagalicaEditor::SlagalicaEditor (SlagalicaProcessor& p)
-    : AudioProcessorEditor (&p), view (p)
+    : AudioProcessorEditor (&p)
 {
     setLookAndFeel (&lookAndFeel);
-    addAndMakeVisible (view);
+    view = std::make_unique<MainView> (p);
+    addAndMakeVisible (*view);
+    view->sendLookAndFeelChange();   // children were made before they had this look-and-feel
 
     const double ratio = (double) MainView::designWidth / MainView::designHeight;
     setResizable (true, true);
@@ -573,12 +616,16 @@ SlagalicaEditor::SlagalicaEditor (SlagalicaProcessor& p)
 
 SlagalicaEditor::~SlagalicaEditor()
 {
+    view.reset();
     setLookAndFeel (nullptr);
 }
 
 void SlagalicaEditor::resized()
 {
     const float scale = (float) getWidth() / (float) MainView::designWidth;
-    view.setBounds (0, 0, MainView::designWidth, MainView::designHeight);
-    view.setTransform (juce::AffineTransform::scale (scale));
+    if (view == nullptr)
+        return;
+
+    view->setBounds (0, 0, MainView::designWidth, MainView::designHeight);
+    view->setTransform (juce::AffineTransform::scale (scale));
 }

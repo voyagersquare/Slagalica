@@ -3,6 +3,7 @@
 
 PianoRoll::PianoRoll (SlagalicaProcessor& p) : processor (p)
 {
+    setOpaque (true);
     refresh();
 }
 
@@ -82,14 +83,14 @@ int PianoRoll::noteAt (juce::Point<float> p) const
 
 void PianoRoll::paint (juce::Graphics& g)
 {
+    using LF = SlagalicaLookAndFeel;
     g.fillAll (Colours::display);
 
     const int rows = numRows();
     if (snap == nullptr || rows == 0)
     {
-        g.setColour (Colours::textDim);
-        g.setFont (juce::FontOptions (15.0f));
-        g.drawText ("Ucitaj sample, izrezi ga i klikni RANDOMIZE", getLocalBounds(), juce::Justification::centred);
+        LF::drawGlowText (g, "// UCITAJ SAMPLE, IZREZI GA I KLIKNI RANDOMIZE", getLocalBounds().toFloat(),
+                          juce::Justification::centred, LF::monoFont (16.0f, true), Colours::cyan);
         return;
     }
 
@@ -97,23 +98,30 @@ void PianoRoll::paint (juce::Graphics& g)
     const float rh = rowHeight();
     const int rootNote = processor.getRootNote();
     const float right = (float) getWidth();
+    const int playingSlice = processor.getPlayingSlice();
 
     // Rows and key labels.
-    g.setFont (juce::FontOptions (juce::jlimit (9.0f, 12.0f, rh * 0.7f)));
+    g.setFont (LF::monoFont (juce::jlimit (9.0f, 12.0f, rh * 0.7f), true));
     for (int slice = 0; slice < rows; ++slice)
     {
         const float y = sliceToY (slice);
-        g.setColour (slice % 2 == 0 ? juce::Colour (0xff141b23) : juce::Colour (0xff10161d));
+        g.setColour (slice % 2 == 0 ? juce::Colour (0xff080a14) : juce::Colour (0xff05060c));
         g.fillRect (juce::Rectangle<float> ((float) keyWidth, y, right - keyWidth, rh));
+        g.setColour (Colours::cyan.withAlpha (0.06f));
+        g.drawHorizontalLine ((int) (y + rh), (float) keyWidth, right);
 
-        g.setColour (slice == processor.getPlayingSlice() ? Colours::accentDark : juce::Colour (0xff2a3542));
-        g.fillRect (juce::Rectangle<float> (0.0f, y, (float) keyWidth - 1.0f, rh - 1.0f));
+        const bool hot = slice == playingSlice;
+        const auto key = juce::Rectangle<float> (0.0f, y, (float) keyWidth - 2.0f, rh - 1.0f);
+        g.setColour (hot ? Colours::magenta.withAlpha (0.45f) : juce::Colour (0xff0d1122));
+        g.fillRect (key);
+        g.setColour (hot ? Colours::magenta : Colours::cyan.withAlpha (0.35f));
+        g.fillRect (key.withWidth (2.0f));
 
         if (rh >= 9.0f)
         {
-            g.setColour (Colours::text);
-            g.drawText (juce::String (slice + 1).paddedLeft ('0', 2) + "  " + SlagalicaProcessor::noteName (rootNote + slice),
-                        juce::Rectangle<float> (6.0f, y, (float) keyWidth - 10.0f, rh), juce::Justification::centredLeft);
+            g.setColour (hot ? juce::Colours::white : Colours::text.withAlpha (0.85f));
+            g.drawText (juce::String (slice + 1).paddedLeft ('0', 2) + " " + SlagalicaProcessor::noteName (rootNote + slice),
+                        key.withTrimmedLeft (7.0f), juce::Justification::centredLeft);
         }
     }
 
@@ -126,13 +134,16 @@ void PianoRoll::paint (juce::Graphics& g)
         const bool isBar = std::abs (std::fmod (beat, 4.0)) < 1.0e-6;
         const bool isBeat = std::abs (beat - std::round (beat)) < 1.0e-6;
 
-        g.setColour (isBar ? Colours::panelBorder.brighter (0.4f) : isBeat ? Colours::panelBorder : juce::Colour (0xff1e2731));
+        g.setColour (isBar ? Colours::cyan.withAlpha (0.45f) : isBeat ? Colours::cyan.withAlpha (0.16f)
+                                                                      : Colours::cyan.withAlpha (0.05f));
         g.drawVerticalLine ((int) x, (float) headerHeight, (float) getHeight());
     }
 
     // Header with bar numbers and locked steps.
-    g.setColour (Colours::panel.darker (0.2f));
+    g.setColour (Colours::panel);
     g.fillRect (0, 0, getWidth(), headerHeight);
+    g.setColour (Colours::cyan.withAlpha (0.3f));
+    g.drawHorizontalLine (headerHeight - 1, 0.0f, right);
 
     for (int s = 0; s < steps; ++s)
     {
@@ -141,31 +152,36 @@ void PianoRoll::paint (juce::Graphics& g)
 
         const float x0 = beatToX (s * pattern.stepBeats);
         const float x1 = beatToX ((s + 1) * pattern.stepBeats);
-        g.setColour (Colours::orange.withAlpha (0.10f));
+        g.setColour (Colours::yellow.withAlpha (0.08f));
         g.fillRect (juce::Rectangle<float> (x0, (float) headerHeight, x1 - x0, (float) getHeight() - headerHeight));
-        g.setColour (Colours::orange.withAlpha (0.85f));
+        g.setColour (Colours::yellow.withAlpha (0.35f));
+        g.drawVerticalLine ((int) x0, (float) headerHeight, (float) getHeight());
+        g.setColour (Colours::yellow);
         g.fillRect (juce::Rectangle<float> (x0 + 1.0f, 2.0f, juce::jmax (1.0f, x1 - x0 - 2.0f), (float) headerHeight - 4.0f));
 
         // Small padlock when there is room.
         if (x1 - x0 >= 10.0f)
         {
             const float cx = (x0 + x1) * 0.5f;
-            g.setColour (juce::Colours::black.withAlpha (0.8f));
+            g.setColour (Colours::background);
             g.fillRect (cx - 3.5f, 8.0f, 7.0f, 6.0f);
             g.drawEllipse (cx - 2.5f, 4.0f, 5.0f, 6.0f, 1.2f);
         }
     }
 
-    g.setColour (Colours::textDim);
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.setFont (LF::monoFont (11.0f, true));
     for (int bar = 0; bar < pattern.bars; ++bar)
-        g.drawText (juce::String (bar + 1), juce::Rectangle<float> (beatToX (bar * 4.0) + 4.0f, 0.0f, 40.0f, (float) headerHeight),
+    {
+        g.setColour (Colours::cyan);
+        g.drawText (juce::String (bar + 1).paddedLeft ('0', 2), juce::Rectangle<float> (beatToX (bar * 4.0) + 4.0f, 0.0f, 40.0f, (float) headerHeight),
                     juce::Justification::centredLeft);
+    }
 
-    g.drawText ("SLICE", juce::Rectangle<float> (6.0f, 0.0f, (float) keyWidth, (float) headerHeight), juce::Justification::centredLeft);
+    g.setColour (Colours::yellow);
+    g.drawText ("SLICE", juce::Rectangle<float> (8.0f, 0.0f, (float) keyWidth, (float) headerHeight), juce::Justification::centredLeft);
 
-    // Notes.
-    g.setFont (juce::FontOptions (juce::jlimit (9.0f, 12.0f, rh * 0.75f), juce::Font::bold));
+    // Notes: dark core, neon edge and glow. Pitched notes are magenta, rolls violet.
+    g.setFont (LF::monoFont (juce::jlimit (9.0f, 12.0f, rh * 0.75f), true));
     for (int i = 0; i < (int) pattern.notes.size(); ++i)
     {
         const auto& n = pattern.notes[(size_t) i];
@@ -173,21 +189,29 @@ void PianoRoll::paint (juce::Graphics& g)
             continue;
 
         const auto r = noteBounds (n);
-        const auto base = n.pitch != 0 ? Colours::orange : Colours::accent;
-        const float alpha = 0.55f + 0.45f * (n.velocity / 127.0f);
+        const auto neon = n.pitch != 0 ? Colours::magenta : (n.fixedLength ? Colours::violet : Colours::cyan);
+        const float level = 0.45f + 0.55f * (n.velocity / 127.0f);
+        const bool active = n.slice == playingSlice;
 
-        juce::ColourGradient fill (base.brighter (0.25f).withAlpha (alpha), r.getX(), r.getY(),
-                                   base.darker (0.3f).withAlpha (alpha), r.getX(), r.getBottom(), false);
+        g.setColour (neon.withAlpha (0.10f * level));
+        g.fillRect (r.expanded (3.0f, 2.0f));
+
+        juce::ColourGradient fill (neon.withAlpha ((active ? 0.85f : 0.55f) * level), r.getX(), r.getY(),
+                                   neon.withAlpha ((active ? 0.5f : 0.22f) * level), r.getX(), r.getBottom(), false);
         g.setGradientFill (fill);
-        g.fillRoundedRectangle (r, 2.5f);
-        g.setColour (i == dragNote ? juce::Colours::white : base.darker (0.6f));
-        g.drawRoundedRectangle (r, 2.5f, 1.0f);
+        g.fillRect (r);
 
-        if (n.pitch != 0 && r.getWidth() > 18.0f && r.getHeight() >= 9.0f)
+        g.setColour (i == dragNote ? juce::Colours::white : neon.withAlpha (0.95f));
+        g.drawRect (r, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.5f * level));
+        g.fillRect (r.withHeight (1.0f).reduced (1.0f, 0.0f));
+
+        const auto pitchText = (n.pitch > 0 ? "+" : "") + juce::String (n.pitch);
+        if (n.pitch != 0 && r.getHeight() >= 9.0f
+            && juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), pitchText) + 6.0f <= r.getWidth())
         {
-            g.setColour (juce::Colours::black);
-            g.drawText ((n.pitch > 0 ? "+" : "") + juce::String (n.pitch), r.reduced (2.0f, 0.0f),
-                        juce::Justification::centredLeft, false);
+            g.setColour (juce::Colours::white);
+            g.drawText (pitchText, r.reduced (3.0f, 0.0f), juce::Justification::centredLeft, false);
         }
     }
 
@@ -196,8 +220,10 @@ void PianoRoll::paint (juce::Graphics& g)
     if (beat >= 0.0)
     {
         const float x = beatToX (beat);
-        g.setColour (juce::Colours::white.withAlpha (0.85f));
-        g.drawLine (x, 0.0f, x, (float) getHeight(), 1.5f);
+        juce::Path line;
+        line.startNewSubPath (x, 0.0f);
+        line.lineTo (x, (float) getHeight());
+        LF::strokeGlow (g, line, Colours::magenta, 1.5f, 1.3f);
     }
 }
 
