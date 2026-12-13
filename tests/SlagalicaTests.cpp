@@ -3,6 +3,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "UI/PianoRoll.h"
 #include <iostream>
 #include <set>
 
@@ -300,6 +301,135 @@ int main (int argc, char** argv)
         check (firstOffStraight == 240 && firstOffSwung == 320, "MIDI export applies swing (240 -> 320 ticks)");
     }
 
+    std::cout << "Clear" << std::endl;
+    {
+        setParam (proc, "chopMode", SlagalicaProcessor::chopEqual);
+        setParam (proc, "slices", 3);   // 16
+        proc.rechop();
+        proc.randomize();
+        proc.clearPatternAndSlices();
+        check (proc.getCurrent()->pattern.notes.empty() && proc.getCurrent()->numSlices() == 16,
+               "CLEAR in Equal 16: empty roll with 16 rows");
+
+        setParam (proc, "slices", 1);   // 4
+        proc.rechop();
+        check (proc.getCurrent()->pattern.notes.empty() && proc.getCurrent()->numSlices() == 4,
+               "changing SLICES after CLEAR keeps the roll empty (4 rows)");
+
+        setParam (proc, "grid", 1);     // 1/8
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        check (proc.getCurrent()->pattern.notes.empty() && std::abs (proc.getCurrent()->pattern.stepBeats - 0.5) < 1.0e-9,
+               "changing GRID after CLEAR keeps the roll empty");
+
+        setParam (proc, "chopMode", SlagalicaProcessor::chopTransient);
+        proc.rechop();
+        proc.randomize();
+        proc.clearPatternAndSlices();
+        check (proc.getCurrent()->pattern.notes.empty() && proc.getCurrent()->numSlices() == 8,
+               "CLEAR in Transient: empty roll with 8 rows");
+
+        setParam (proc, "chopMode", SlagalicaProcessor::chopLazy);
+        proc.rechop();
+        proc.addMarker (30000);
+        proc.randomize();
+        proc.clearPatternAndSlices();
+        check (proc.getCurrent()->pattern.notes.empty() && proc.getCurrent()->numSlices() == 8,
+               "CLEAR in Lazy: empty roll with 8 rows");
+
+        proc.historyBack();
+        check (! proc.getCurrent()->pattern.notes.empty(), "undo after CLEAR brings the notes back");
+        proc.clearPatternAndSlices();
+        setParam (proc, "grid", 2);     // back to 1/16
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    }
+
+    std::cout << "Piano roll editing" << std::endl;
+    {
+        juce::Viewport viewport;
+        PianoRoll roll (proc);
+        viewport.setViewedComponent (&roll, false);
+        viewport.setScrollBarsShown (true, true);
+        roll.setViewport (&viewport);
+        viewport.setSize (1000, 300);
+        roll.updateLayout();
+        roll.refresh();
+
+        const auto& pat = proc.getCurrent()->pattern;
+        const int rows = proc.getCurrent()->numSlices();
+        const double step = pat.stepBeats, len = pat.lengthBeats();
+        auto beatX = [&] (double beat) { return PianoRoll::keyWidth + (float) (beat / len) * (float) (roll.getWidth() - PianoRoll::keyWidth); };
+        auto sliceY = [&] (int slice)
+        {
+            const float rh = (float) (roll.getHeight() - PianoRoll::headerHeight) / (float) rows;
+            return PianoRoll::headerHeight + (rows - 1 - slice + 0.5f) * rh;
+        };
+
+        auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        juce::Point<float> down;
+        auto event = [&] (juce::Point<float> p, juce::ModifierKeys mods, bool dragged)
+        {
+            return juce::MouseEvent (source, p, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &roll, &roll, now, down, now, 1, dragged);
+        };
+        const juce::ModifierKeys left (juce::ModifierKeys::leftButtonModifier);
+
+        // Draw a note at step 2 and drag right to make it 4 steps long.
+        down = { beatX (2 * step + step * 0.5), sliceY (1) };
+        roll.mouseDown (event (down, left, false));
+        roll.mouseDrag (event ({ beatX (6 * step), sliceY (1) }, left, true));
+        roll.mouseUp (event ({ beatX (6 * step), sliceY (1) }, juce::ModifierKeys(), true));
+
+        auto notes = proc.getCurrent()->pattern.notes;
+        check (notes.size() == 1 && notes[0].slice == 1 && std::abs (notes[0].startBeat - 2 * step) < 1.0e-9
+                   && std::abs (notes[0].lengthBeats - 4 * step) < 1.0e-9,
+               "drawing a note and dragging right makes it 4 steps long");
+
+        // Shorten it from the right edge to 2 steps.
+        down = { beatX (6 * step) - 2.0f, sliceY (1) };
+        roll.mouseDown (event (down, left, false));
+        roll.mouseDrag (event ({ beatX (4 * step), sliceY (1) }, left, true));
+        roll.mouseUp (event ({ beatX (4 * step), sliceY (1) }, juce::ModifierKeys(), true));
+        notes = proc.getCurrent()->pattern.notes;
+        check (notes.size() == 1 && std::abs (notes[0].lengthBeats - 2 * step) < 1.0e-9, "right edge shortens the note to 2 steps");
+
+        // Stretch it from the left edge back to step 0 (end stays at step 4).
+        down = { beatX (2 * step) + 2.0f, sliceY (1) };
+        roll.mouseDown (event (down, left, false));
+        roll.mouseDrag (event ({ beatX (0.0), sliceY (1) }, left, true));
+        roll.mouseUp (event ({ beatX (0.0), sliceY (1) }, juce::ModifierKeys(), true));
+        notes = proc.getCurrent()->pattern.notes;
+        check (notes.size() == 1 && std::abs (notes[0].startBeat) < 1.0e-9 && std::abs (notes[0].lengthBeats - 4 * step) < 1.0e-9,
+               "left edge moves the start, the end stays");
+
+        // Click the middle of the note: it is deleted.
+        down = { beatX (2 * step), sliceY (1) };
+        roll.mouseDown (event (down, left, false));
+        roll.mouseUp (event (down, juce::ModifierKeys(), false));
+        check (proc.getCurrent()->pattern.notes.empty(), "clicking a note deletes it");
+
+        // Zoom.
+        const int width0 = roll.getWidth(), height0 = roll.getHeight();
+        juce::MouseWheelDetails wheel {};
+        wheel.deltaY = 0.5f;
+        roll.mouseWheelMove (event ({ beatX (len / 2), sliceY (0) }, juce::ModifierKeys(), false), wheel);
+        roll.mouseWheelMove (event ({ beatX (len / 2), sliceY (0) }, juce::ModifierKeys(), false), wheel);
+        check (roll.getWidth() > width0 * 1.4 && roll.getHeight() <= height0 + 1, "wheel zooms horizontally");
+        check (viewport.getViewPositionX() > 0, "zoom keeps the mouse point in view (scrolled right)");
+
+        roll.mouseWheelMove (event ({ beatX (len / 2), sliceY (0) }, juce::ModifierKeys (juce::ModifierKeys::shiftModifier), false), wheel);
+        check (roll.getZoomY() > 1.1f && roll.getHeight() > height0, "Shift+wheel zooms vertically");
+
+        wheel.deltaY = -0.5f;
+        for (int i = 0; i < 20; ++i)
+        {
+            roll.mouseWheelMove (event ({ 300.0f, 100.0f }, juce::ModifierKeys(), false), wheel);
+            roll.mouseWheelMove (event ({ 300.0f, 100.0f }, juce::ModifierKeys (juce::ModifierKeys::shiftModifier), false), wheel);
+        }
+        check (std::abs (roll.getZoomX() - 1.0f) < 1.0e-3f && std::abs (roll.getZoomY() - 1.0f) < 1.0e-3f, "zooming out stops at 1x");
+
+        viewport.setViewedComponent (nullptr, false);
+    }
+
     std::cout << "MIDI export" << std::endl;
     {
         setParam (proc, "pitchChance", 50.0f);
@@ -333,6 +463,7 @@ int main (int argc, char** argv)
 
     std::cout << "Audio" << std::endl;
     {
+        renderSeconds (proc, 1.5);   // let slices auditioned by the piano roll test ring out
         check (renderSeconds (proc, 0.3) < 1.0e-6f, "silent without notes");
 
         juce::MidiBuffer midi;
@@ -387,6 +518,41 @@ int main (int argc, char** argv)
         check (png.writeImageToStream (image, stream), "screenshot written to " + out.getFullPathName());
         editor.reset();
         proc.setPreviewing (false);
+
+        if (argc > 2)
+        {
+            // Zoomed piano roll with the mouse over a note, to see the resize arrows.
+            SlagalicaLookAndFeel lnf;
+            juce::Viewport viewport;
+            PianoRoll roll (proc);
+            viewport.setLookAndFeel (&lnf);
+            viewport.setViewedComponent (&roll, false);
+            viewport.setScrollBarsShown (true, true);
+            roll.setViewport (&viewport);
+            viewport.setSize (1100, 360);
+            roll.updateLayout();
+            roll.refresh();
+            roll.zoomAround (3.0f, 1.6f, { 100.0f, 30.0f });
+
+            const auto& n = proc.getCurrent()->pattern.notes.front();
+            auto source = juce::Desktop::getInstance().getMainMouseSource();
+            const float len = (float) proc.getCurrent()->pattern.lengthBeats();
+            const float x = PianoRoll::keyWidth + (float) (n.startBeat + n.lengthBeats) / len * (float) (roll.getWidth() - PianoRoll::keyWidth) - 2.0f;
+            const int rows = proc.getCurrent()->numSlices();
+            const float rh = (float) (roll.getHeight() - PianoRoll::headerHeight) / (float) rows;
+            const float y = PianoRoll::headerHeight + (rows - 1 - n.slice + 0.5f) * rh;
+            viewport.setViewPosition (juce::jmax (0, (int) x - 400), juce::jmax (0, (int) y - 150));
+            const auto now = juce::Time::getCurrentTime();
+            roll.mouseMove (juce::MouseEvent (source, { x, y }, {}, 0, 0, 0, 0, 0, &roll, &roll, now, { x, y }, now, 0, false));
+
+            auto image = viewport.createComponentSnapshot (viewport.getLocalBounds(), true, 1.0f);
+            const juce::File out2 { juce::String (argv[2]) };
+            out2.deleteFile();
+            juce::FileOutputStream stream2 (out2);
+            check (png.writeImageToStream (image, stream2), "zoomed piano roll screenshot written");
+            viewport.setViewedComponent (nullptr, false);
+            viewport.setLookAndFeel (nullptr);
+        }
     }
 
     std::cout << (failures == 0 ? "ALL TESTS PASSED" : juce::String (failures) + " TEST(S) FAILED") << std::endl;

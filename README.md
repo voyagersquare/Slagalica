@@ -34,8 +34,14 @@ prebacuje u DAW kao MIDI.
 5. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
 6. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
 
-Pattern se može i ručno urediti u piano rollu: klik na prazno polje doda notu, klik na notu je obriše,
-povlačenje pomiče notu, kotačić miša mijenja pitch note, a desni klik vraća pitch na 0.
+Pattern se može i ručno urediti u piano rollu:
+- klik na prazno polje doda notu (povuci udesno da bude dulja), klik na notu je obriše, povlačenje je pomiče
+- rubovi note (dvosmjerna strelica) produžuju ili skraćuju notu
+- kotačić miša = horizontalni zoom, Shift+kotačić = vertikalni zoom, desni klik na traku taktova = reset zooma
+- Ctrl+kotačić iznad note mijenja pitch, desni klik na notu vraća pitch na 0
+
+`CLEAR` isprazni piano roll: u Equal modu ostaje odabrani broj redova (sliceova), a Lazy i Transient
+se vraćaju na 8 jednakih dijelova (8 praznih redova). Ctrl+Z vraća obrisani pattern.
 
 ## MIDI mapiranje
 

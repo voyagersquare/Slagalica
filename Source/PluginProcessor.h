@@ -50,7 +50,7 @@ public:
     bool loadFile (const juce::File& file, juce::String& error);
     juce::AudioFormatManager& getFormatManager() { return formatManager; }
 
-    void rechop();
+    void rechop (bool makePatternIfEmpty = false);
     void randomize();
     void variate();
     void setPattern (const Pattern& newPattern, bool addToHistory = true);
@@ -81,6 +81,8 @@ public:
     void moveMarker (int index, int samplePosition);
     void removeMarker (int index);
     void clearMarkers();
+    // CLEAR: empties the piano roll. Equal mode keeps its slices; Lazy and Transient go back to 8 equal slices.
+    void clearPatternAndSlices();
     void lazyTap();
 
     void auditionSlice (int slice);

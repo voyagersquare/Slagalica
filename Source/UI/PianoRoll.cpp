@@ -1,6 +1,19 @@
 #include "PianoRoll.h"
 #include "SlagalicaLookAndFeel.h"
 
+namespace
+{
+constexpr float minRowHeight = 14.0f;
+constexpr float maxZoomX = 32.0f;
+constexpr float maxZoomY = 8.0f;
+
+bool sameNote (const PatternNote& a, const PatternNote& b)
+{
+    return a.slice == b.slice && std::abs (a.startBeat - b.startBeat) < 1.0e-9
+        && std::abs (a.lengthBeats - b.lengthBeats) < 1.0e-9;
+}
+}
+
 PianoRoll::PianoRoll (SlagalicaProcessor& p) : processor (p)
 {
     setOpaque (true);
@@ -10,6 +23,16 @@ PianoRoll::PianoRoll (SlagalicaProcessor& p) : processor (p)
 void PianoRoll::refresh()
 {
     snap = processor.getCurrent();
+
+    if (numRows() != lastNumRows)
+    {
+        lastNumRows = numRows();
+        updateLayout();
+    }
+
+    if (hoverNote >= (int) (snap != nullptr ? snap->pattern.notes.size() : 0))
+        hoverNote = -1;
+
     repaint();
 }
 
@@ -23,15 +46,65 @@ void PianoRoll::updatePlayhead()
     }
 }
 
+void PianoRoll::updateLayout()
+{
+    if (viewport == nullptr)
+        return;
+
+    const int rows = juce::jmax (1, numRows());
+    const int thickness = viewport->getScrollBarThickness();
+    int visibleW = viewport->getWidth();
+    int visibleH = viewport->getHeight();
+
+    int width = 0, height = 0;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const float baseRow = juce::jmax (minRowHeight, (float) (visibleH - headerHeight) / (float) rows);
+        width = keyWidth + juce::roundToInt ((float) (visibleW - keyWidth) * zoomX);
+        height = headerHeight + juce::roundToInt (baseRow * zoomY * (float) rows);
+
+        // Leave room for the scrollbars that will be needed.
+        const int w = viewport->getWidth() - (height > viewport->getHeight() ? thickness : 0);
+        const int h = viewport->getHeight() - (width > viewport->getWidth() ? thickness : 0);
+        if (w == visibleW && h == visibleH)
+            break;
+        visibleW = w;
+        visibleH = h;
+    }
+
+    setSize (juce::jmax (keyWidth + 10, width), juce::jmax (headerHeight + 10, height));
+}
+
+void PianoRoll::zoomAround (float factorX, float factorY, juce::Point<float> anchor)
+{
+    if (viewport == nullptr || numRows() == 0)
+        return;
+
+    const double beat = xToBeat (anchor.x);
+    const float rowPos = (anchor.y - headerHeight) / rowHeight();
+    const float screenX = anchor.x - visibleLeft();
+    const float screenY = anchor.y - visibleTop();
+
+    const float newZoomX = juce::jlimit (1.0f, maxZoomX, zoomX * factorX);
+    const float newZoomY = juce::jlimit (1.0f, maxZoomY, zoomY * factorY);
+    if (std::abs (newZoomX - zoomX) < 1.0e-4f && std::abs (newZoomY - zoomY) < 1.0e-4f)
+        return;
+
+    zoomX = newZoomX;
+    zoomY = newZoomY;
+    updateLayout();
+
+    // Keep the point under the mouse in place.
+    const float newX = beatToX (beat) - screenX;
+    const float newY = headerHeight + rowPos * rowHeight() - screenY;
+    viewport->setViewPosition (juce::jmax (0, juce::roundToInt (newX)), juce::jmax (0, juce::roundToInt (newY)));
+    repaint();
+}
+
+//==============================================================================
 int PianoRoll::numRows() const
 {
     return snap != nullptr ? snap->numSlices() : 0;
-}
-
-int PianoRoll::getIdealHeight (int visibleHeight) const
-{
-    const int rows = juce::jmax (1, numRows());
-    return juce::jmax (visibleHeight, headerHeight + rows * 14);
 }
 
 float PianoRoll::rowHeight() const
@@ -75,21 +148,40 @@ int PianoRoll::noteAt (juce::Point<float> p) const
         return -1;
 
     for (int i = (int) snap->pattern.notes.size() - 1; i >= 0; --i)
-        if (noteBounds (snap->pattern.notes[(size_t) i]).contains (p))
+        if (noteBounds (snap->pattern.notes[(size_t) i]).expanded (2.0f, 0.0f).contains (p))
             return i;
 
     return -1;
 }
 
+int PianoRoll::edgeAt (int noteIndex, juce::Point<float> p) const
+{
+    if (snap == nullptr || noteIndex < 0 || noteIndex >= (int) snap->pattern.notes.size())
+        return 0;
+
+    const auto r = noteBounds (snap->pattern.notes[(size_t) noteIndex]);
+    const float zone = juce::jlimit (3.0f, 7.0f, r.getWidth() / 3.0f);
+
+    if (p.x >= r.getRight() - zone) return 1;
+    if (p.x <= r.getX() + zone)     return -1;
+    return 0;
+}
+
+//==============================================================================
 void PianoRoll::paint (juce::Graphics& g)
 {
     using LF = SlagalicaLookAndFeel;
     g.fillAll (Colours::display);
 
+    const float left = visibleLeft();
+    const float top = visibleTop();
+    const auto visible = juce::Rectangle<float> (left, top, viewport != nullptr ? (float) viewport->getViewWidth() : (float) getWidth(),
+                                                 viewport != nullptr ? (float) viewport->getViewHeight() : (float) getHeight());
+
     const int rows = numRows();
     if (snap == nullptr || rows == 0)
     {
-        LF::drawGlowText (g, "// UCITAJ SAMPLE, IZREZI GA I KLIKNI RANDOMIZE", getLocalBounds().toFloat(),
+        LF::drawGlowText (g, "// UCITAJ SAMPLE, IZREZI GA I KLIKNI RANDOMIZE", visible,
                           juce::Justification::centred, LF::monoFont (16.0f, true), Colours::cyan);
         return;
     }
@@ -99,19 +191,184 @@ void PianoRoll::paint (juce::Graphics& g)
     const int rootNote = processor.getRootNote();
     const float right = (float) getWidth();
     const int playingSlice = processor.getPlayingSlice();
+    const int steps = pattern.numSteps();
 
-    // Rows and key labels.
-    g.setFont (LF::monoFont (juce::jlimit (9.0f, 12.0f, rh * 0.7f), true));
+    // Row backgrounds.
     for (int slice = 0; slice < rows; ++slice)
     {
         const float y = sliceToY (slice);
+        if (y > visible.getBottom() || y + rh < visible.getY())
+            continue;
+
         g.setColour (slice % 2 == 0 ? juce::Colour (0xff080a14) : juce::Colour (0xff05060c));
         g.fillRect (juce::Rectangle<float> ((float) keyWidth, y, right - keyWidth, rh));
         g.setColour (Colours::cyan.withAlpha (0.06f));
         g.drawHorizontalLine ((int) (y + rh), (float) keyWidth, right);
+    }
+
+    // Grid lines: steps, beats, bars.
+    for (int s = 0; s <= steps; ++s)
+    {
+        const double beat = s * pattern.stepBeats;
+        const float x = beatToX (beat);
+        if (x < visible.getX() - 1.0f || x > visible.getRight() + 1.0f)
+            continue;
+
+        const bool isBar = std::abs (std::fmod (beat, 4.0)) < 1.0e-6;
+        const bool isBeat = std::abs (beat - std::round (beat)) < 1.0e-6;
+
+        g.setColour (isBar ? Colours::cyan.withAlpha (0.45f) : isBeat ? Colours::cyan.withAlpha (0.16f)
+                                                                      : Colours::cyan.withAlpha (0.05f));
+        g.drawVerticalLine ((int) x, (float) headerHeight, (float) getHeight());
+    }
+
+    // Locked steps (column tint).
+    for (int s = 0; s < steps; ++s)
+    {
+        if (! processor.isStepLocked (s))
+            continue;
+
+        const float x0 = beatToX (s * pattern.stepBeats);
+        const float x1 = beatToX ((s + 1) * pattern.stepBeats);
+        g.setColour (Colours::yellow.withAlpha (0.08f));
+        g.fillRect (juce::Rectangle<float> (x0, (float) headerHeight, x1 - x0, (float) getHeight() - headerHeight));
+        g.setColour (Colours::yellow.withAlpha (0.35f));
+        g.drawVerticalLine ((int) x0, (float) headerHeight, (float) getHeight());
+    }
+
+    // Notes: dark core, neon edge and glow. Pitched notes are magenta, rolls violet.
+    g.setFont (LF::monoFont (juce::jlimit (9.0f, 13.0f, rh * 0.7f), true));
+    for (int i = 0; i < (int) pattern.notes.size(); ++i)
+    {
+        const auto& n = pattern.notes[(size_t) i];
+        if (n.slice >= rows)
+            continue;
+
+        const auto r = noteBounds (n);
+        if (! r.intersects (visible))
+            continue;
+
+        const bool isRoll = n.fixedLength && n.lengthBeats < pattern.stepBeats - 1.0e-9;
+        const auto neon = n.pitch != 0 ? Colours::magenta : (isRoll ? Colours::violet : Colours::cyan);
+        const float level = 0.45f + 0.55f * (n.velocity / 127.0f);
+        const bool active = n.slice == playingSlice;
+        const bool hovered = i == hoverNote || i == dragNote;
+
+        g.setColour (neon.withAlpha (0.10f * level));
+        g.fillRect (r.expanded (3.0f, 2.0f));
+
+        juce::ColourGradient fill (neon.withAlpha ((active || hovered ? 0.85f : 0.55f) * level), r.getX(), r.getY(),
+                                   neon.withAlpha ((active || hovered ? 0.5f : 0.22f) * level), r.getX(), r.getBottom(), false);
+        g.setGradientFill (fill);
+        g.fillRect (r);
+
+        g.setColour (i == dragNote ? juce::Colours::white : neon.withAlpha (0.95f));
+        g.drawRect (r, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.5f * level));
+        g.fillRect (r.withHeight (1.0f).reduced (1.0f, 0.0f));
+
+        const auto pitchText = (n.pitch > 0 ? "+" : "") + juce::String (n.pitch);
+        if (n.pitch != 0 && r.getHeight() >= 9.0f
+            && juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), pitchText) + 18.0f <= r.getWidth())
+        {
+            g.setColour (juce::Colours::white);
+            g.drawText (pitchText, r.reduced (8.0f, 0.0f), juce::Justification::centredLeft, false);
+        }
+
+        // Resize handles: a small two-way arrow on each side of the hovered note.
+        if (hovered && r.getHeight() >= 7.0f)
+        {
+            auto drawArrow = [&g, &r] (float x, bool hot)
+            {
+                const float cy = r.getCentreY();
+                const float h = juce::jmin (5.0f, r.getHeight() * 0.35f);
+                juce::Path a;
+                a.addTriangle (x - 8.0f, cy, x - 2.0f, cy - h, x - 2.0f, cy + h);
+                a.addTriangle (x + 8.0f, cy, x + 2.0f, cy - h, x + 2.0f, cy + h);
+                a.addRectangle (x - 3.0f, cy - 0.75f, 6.0f, 1.5f);
+                g.setColour (juce::Colours::black.withAlpha (0.6f));
+                g.strokePath (a, juce::PathStrokeType (2.0f));
+                g.setColour (hot ? Colours::yellow : juce::Colours::white);
+                g.fillPath (a);
+            };
+
+            const int edge = (i == dragNote) ? (dragMode == DragMode::resizeLeft ? -1 : dragMode == DragMode::resizeRight ? 1 : 0)
+                                             : hoverEdge;
+            drawArrow (r.getX(), edge == -1);
+            drawArrow (r.getRight(), edge == 1);
+        }
+    }
+
+    // Preview playhead.
+    const double beat = processor.getPreviewBeat();
+    if (beat >= 0.0)
+    {
+        const float x = beatToX (beat);
+        juce::Path line;
+        line.startNewSubPath (x, top);
+        line.lineTo (x, top + visible.getHeight());
+        LF::strokeGlow (g, line, Colours::magenta, 1.5f, 1.3f);
+    }
+
+    // Sticky header (stays at the top while scrolling).
+    {
+        const auto header = juce::Rectangle<float> (left, top, visible.getWidth(), (float) headerHeight);
+        g.setColour (Colours::panel);
+        g.fillRect (header);
+        g.setColour (Colours::cyan.withAlpha (0.3f));
+        g.drawHorizontalLine ((int) (top + headerHeight - 1), left, left + visible.getWidth());
+
+        for (int s = 0; s < steps; ++s)
+        {
+            if (! processor.isStepLocked (s))
+                continue;
+
+            const float x0 = beatToX (s * pattern.stepBeats);
+            const float x1 = beatToX ((s + 1) * pattern.stepBeats);
+            g.setColour (Colours::yellow);
+            g.fillRect (juce::Rectangle<float> (x0 + 1.0f, top + 2.0f, juce::jmax (1.0f, x1 - x0 - 2.0f), (float) headerHeight - 4.0f));
+
+            if (x1 - x0 >= 10.0f)
+            {
+                const float cx = (x0 + x1) * 0.5f;
+                g.setColour (Colours::background);
+                g.fillRect (cx - 3.5f, top + 8.0f, 7.0f, 6.0f);
+                g.drawEllipse (cx - 2.5f, top + 4.0f, 5.0f, 6.0f, 1.2f);
+            }
+        }
+
+        // Bar numbers, and beat numbers when zoomed in far enough.
+        g.setFont (LF::monoFont (11.0f, true));
+        const float beatWidth = beatToX (1.0) - beatToX (0.0);
+        for (int b = 0; b < pattern.bars * 4; ++b)
+        {
+            const bool isBar = b % 4 == 0;
+            if (! isBar && beatWidth < 34.0f)
+                continue;
+
+            const float x = beatToX ((double) b);
+            if (x < left - 40.0f || x > left + visible.getWidth())
+                continue;
+
+            const auto text = isBar ? juce::String (b / 4 + 1).paddedLeft ('0', 2)
+                                    : juce::String (b / 4 + 1) + "." + juce::String (b % 4 + 1);
+            g.setColour (isBar ? Colours::cyan : Colours::cyan.withAlpha (0.5f));
+            g.drawText (text, juce::Rectangle<float> (x + 4.0f, top, 40.0f, (float) headerHeight), juce::Justification::centredLeft);
+        }
+    }
+
+    // Sticky key column (stays at the left while scrolling).
+    g.setFont (LF::monoFont (juce::jlimit (9.0f, 12.0f, rh * 0.7f), true));
+    for (int slice = 0; slice < rows; ++slice)
+    {
+        const float y = sliceToY (slice);
+        if (y > visible.getBottom() || y + rh < top + headerHeight)
+            continue;
 
         const bool hot = slice == playingSlice;
-        const auto key = juce::Rectangle<float> (0.0f, y, (float) keyWidth - 2.0f, rh - 1.0f);
+        const auto key = juce::Rectangle<float> (left, y, (float) keyWidth - 2.0f, rh - 1.0f);
+        g.setColour (Colours::display);
+        g.fillRect (key.withWidth ((float) keyWidth));
         g.setColour (hot ? Colours::magenta.withAlpha (0.45f) : juce::Colour (0xff0d1122));
         g.fillRect (key);
         g.setColour (hot ? Colours::magenta : Colours::cyan.withAlpha (0.35f));
@@ -125,141 +382,89 @@ void PianoRoll::paint (juce::Graphics& g)
         }
     }
 
-    // Grid lines: steps, beats, bars.
-    const int steps = pattern.numSteps();
-    for (int s = 0; s <= steps; ++s)
-    {
-        const double beat = s * pattern.stepBeats;
-        const float x = beatToX (beat);
-        const bool isBar = std::abs (std::fmod (beat, 4.0)) < 1.0e-6;
-        const bool isBeat = std::abs (beat - std::round (beat)) < 1.0e-6;
-
-        g.setColour (isBar ? Colours::cyan.withAlpha (0.45f) : isBeat ? Colours::cyan.withAlpha (0.16f)
-                                                                      : Colours::cyan.withAlpha (0.05f));
-        g.drawVerticalLine ((int) x, (float) headerHeight, (float) getHeight());
-    }
-
-    // Header with bar numbers and locked steps.
+    // Corner above the keys, with the zoom level.
+    const auto corner = juce::Rectangle<float> (left, top, (float) keyWidth, (float) headerHeight);
     g.setColour (Colours::panel);
-    g.fillRect (0, 0, getWidth(), headerHeight);
-    g.setColour (Colours::cyan.withAlpha (0.3f));
-    g.drawHorizontalLine (headerHeight - 1, 0.0f, right);
-
-    for (int s = 0; s < steps; ++s)
-    {
-        if (! processor.isStepLocked (s))
-            continue;
-
-        const float x0 = beatToX (s * pattern.stepBeats);
-        const float x1 = beatToX ((s + 1) * pattern.stepBeats);
-        g.setColour (Colours::yellow.withAlpha (0.08f));
-        g.fillRect (juce::Rectangle<float> (x0, (float) headerHeight, x1 - x0, (float) getHeight() - headerHeight));
-        g.setColour (Colours::yellow.withAlpha (0.35f));
-        g.drawVerticalLine ((int) x0, (float) headerHeight, (float) getHeight());
-        g.setColour (Colours::yellow);
-        g.fillRect (juce::Rectangle<float> (x0 + 1.0f, 2.0f, juce::jmax (1.0f, x1 - x0 - 2.0f), (float) headerHeight - 4.0f));
-
-        // Small padlock when there is room.
-        if (x1 - x0 >= 10.0f)
-        {
-            const float cx = (x0 + x1) * 0.5f;
-            g.setColour (Colours::background);
-            g.fillRect (cx - 3.5f, 8.0f, 7.0f, 6.0f);
-            g.drawEllipse (cx - 2.5f, 4.0f, 5.0f, 6.0f, 1.2f);
-        }
-    }
-
-    g.setFont (LF::monoFont (11.0f, true));
-    for (int bar = 0; bar < pattern.bars; ++bar)
-    {
-        g.setColour (Colours::cyan);
-        g.drawText (juce::String (bar + 1).paddedLeft ('0', 2), juce::Rectangle<float> (beatToX (bar * 4.0) + 4.0f, 0.0f, 40.0f, (float) headerHeight),
-                    juce::Justification::centredLeft);
-    }
-
+    g.fillRect (corner);
     g.setColour (Colours::yellow);
-    g.drawText ("SLICE", juce::Rectangle<float> (8.0f, 0.0f, (float) keyWidth, (float) headerHeight), juce::Justification::centredLeft);
-
-    // Notes: dark core, neon edge and glow. Pitched notes are magenta, rolls violet.
-    g.setFont (LF::monoFont (juce::jlimit (9.0f, 12.0f, rh * 0.75f), true));
-    for (int i = 0; i < (int) pattern.notes.size(); ++i)
-    {
-        const auto& n = pattern.notes[(size_t) i];
-        if (n.slice >= rows)
-            continue;
-
-        const auto r = noteBounds (n);
-        const auto neon = n.pitch != 0 ? Colours::magenta : (n.fixedLength ? Colours::violet : Colours::cyan);
-        const float level = 0.45f + 0.55f * (n.velocity / 127.0f);
-        const bool active = n.slice == playingSlice;
-
-        g.setColour (neon.withAlpha (0.10f * level));
-        g.fillRect (r.expanded (3.0f, 2.0f));
-
-        juce::ColourGradient fill (neon.withAlpha ((active ? 0.85f : 0.55f) * level), r.getX(), r.getY(),
-                                   neon.withAlpha ((active ? 0.5f : 0.22f) * level), r.getX(), r.getBottom(), false);
-        g.setGradientFill (fill);
-        g.fillRect (r);
-
-        g.setColour (i == dragNote ? juce::Colours::white : neon.withAlpha (0.95f));
-        g.drawRect (r, 1.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.5f * level));
-        g.fillRect (r.withHeight (1.0f).reduced (1.0f, 0.0f));
-
-        const auto pitchText = (n.pitch > 0 ? "+" : "") + juce::String (n.pitch);
-        if (n.pitch != 0 && r.getHeight() >= 9.0f
-            && juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), pitchText) + 6.0f <= r.getWidth())
-        {
-            g.setColour (juce::Colours::white);
-            g.drawText (pitchText, r.reduced (3.0f, 0.0f), juce::Justification::centredLeft, false);
-        }
-    }
-
-    // Preview playhead.
-    const double beat = processor.getPreviewBeat();
-    if (beat >= 0.0)
-    {
-        const float x = beatToX (beat);
-        juce::Path line;
-        line.startNewSubPath (x, 0.0f);
-        line.lineTo (x, (float) getHeight());
-        LF::strokeGlow (g, line, Colours::magenta, 1.5f, 1.3f);
-    }
+    g.setFont (LF::monoFont (10.5f, true));
+    const bool zoomed = zoomX > 1.01f || zoomY > 1.01f;
+    g.drawText (zoomed ? juce::String (zoomX, 1) + "x" + juce::String (zoomY, 1) : juce::String ("SLICE"),
+                corner.withTrimmedLeft (8.0f), juce::Justification::centredLeft);
 }
 
+//==============================================================================
 void PianoRoll::mouseMove (const juce::MouseEvent& e)
 {
-    setMouseCursor (noteAt (e.position) >= 0 ? juce::MouseCursor::DraggingHandCursor
-                                             : juce::MouseCursor::NormalCursor);
+    const bool inGrid = e.position.x - visibleLeft() >= keyWidth && e.position.y - visibleTop() >= headerHeight;
+    const int hit = inGrid ? noteAt (e.position) : -1;
+    const int edge = hit >= 0 ? edgeAt (hit, e.position) : 0;
+
+    if (hit != hoverNote || edge != hoverEdge)
+    {
+        hoverNote = hit;
+        hoverEdge = edge;
+        repaint();
+    }
+
+    setMouseCursor (edge != 0 ? juce::MouseCursor::LeftRightResizeCursor
+                    : hit >= 0 ? juce::MouseCursor::DraggingHandCursor
+                               : juce::MouseCursor::NormalCursor);
+}
+
+void PianoRoll::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverNote >= 0 && dragNote < 0)
+    {
+        hoverNote = -1;
+        hoverEdge = 0;
+        repaint();
+    }
 }
 
 void PianoRoll::mouseDown (const juce::MouseEvent& e)
 {
+    dragMode = DragMode::none;
+    dragNote = -1;
+
+    if (snap == nullptr || numRows() == 0)
+        return;
+
+    const bool inKeys = e.position.x - visibleLeft() < keyWidth;
+    const bool inHeader = e.position.y - visibleTop() < headerHeight;
+
+    // Key column: hear the slice.
+    if (inKeys)
+    {
+        if (! inHeader)
+        {
+            const int slice = yToSlice (e.position.y);
+            if (slice >= 0 && slice < numRows())
+                processor.auditionSlice (slice);
+        }
+        return;
+    }
+
     // Header: click a step to lock / unlock it.
-    if (snap != nullptr && numRows() > 0 && e.x >= keyWidth && e.y < headerHeight)
+    if (inHeader)
     {
         if (e.mods.isPopupMenu())
         {
             juce::PopupMenu menu;
             menu.addItem (1, "Otkljucaj sve korake");
+            menu.addItem (2, "Resetiraj zoom");
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                                [this] (int r) { if (r == 1) processor.clearLocks(); });
+                                [this] (int r)
+                                {
+                                    if (r == 1) processor.clearLocks();
+                                    if (r == 2) zoomAround (1.0f / zoomX, 1.0f / zoomY, { visibleLeft(), visibleTop() });
+                                });
             return;
         }
 
-        const int step = (int) std::floor (xToBeat ((float) e.x) / snap->pattern.stepBeats);
-        processor.toggleStepLock (step);
-        return;
-    }
-
-    if (snap == nullptr || numRows() == 0 || e.x < keyWidth || e.y < headerHeight)
-    {
-        if (snap != nullptr && e.x < keyWidth && e.y >= headerHeight)
-        {
-            const int slice = yToSlice ((float) e.y);
-            if (slice >= 0 && slice < numRows())
-                processor.auditionSlice (slice);
-        }
+        const double beat = xToBeat (e.position.x);
+        if (beat >= 0.0 && beat < snap->pattern.lengthBeats())
+            processor.toggleStepLock ((int) std::floor (beat / snap->pattern.stepBeats));
         return;
     }
 
@@ -279,7 +484,7 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     // Ctrl / Cmd + click locks the step of a note (or an empty step).
     if (e.mods.isCommandDown())
     {
-        const double beat = hit >= 0 ? editPattern.notes[(size_t) hit].startBeat : xToBeat ((float) e.x);
+        const double beat = hit >= 0 ? editPattern.notes[(size_t) hit].startBeat : xToBeat (e.position.x);
         processor.toggleStepLock ((int) std::floor (beat / editPattern.stepBeats + 1.0e-6));
         return;
     }
@@ -289,19 +494,33 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
 
     if (hit >= 0)
     {
+        const auto& n = editPattern.notes[(size_t) hit];
+        const int edge = edgeAt (hit, e.position);
         dragNote = hit;
-        dragOffsetBeats = xToBeat ((float) e.x) - editPattern.notes[(size_t) hit].startBeat;
-        processor.auditionSlice (editPattern.notes[(size_t) hit].slice);
+
+        if (edge != 0)
+        {
+            dragMode = edge < 0 ? DragMode::resizeLeft : DragMode::resizeRight;
+            dragFixedEdge = edge < 0 ? n.startBeat + n.lengthBeats : n.startBeat;
+            dragMoved = true;   // grabbing an edge never deletes the note
+        }
+        else
+        {
+            dragMode = DragMode::move;
+            dragOffsetBeats = xToBeat (e.position.x) - n.startBeat;
+            processor.auditionSlice (n.slice);
+        }
+        repaint();
         return;
     }
 
-    // Add a note on the clicked grid cell.
-    const int slice = yToSlice ((float) e.y);
+    // Add a note on the clicked grid cell; dragging right makes it longer.
+    const int slice = yToSlice (e.position.y);
     if (slice < 0 || slice >= numRows())
         return;
 
     const double step = editPattern.stepBeats;
-    const double start = std::floor (xToBeat ((float) e.x) / step) * step;
+    const double start = std::floor (xToBeat (e.position.x) / step) * step;
     if (start < 0.0 || start >= editPattern.lengthBeats())
         return;
 
@@ -310,101 +529,151 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     n.startBeat = start;
     n.lengthBeats = step;
     n.velocity = 100;
+    n.fixedLength = true;   // drawn by hand: VARIATION keeps its length
     editPattern.notes.push_back (n);
 
-    dragNote = (int) editPattern.notes.size() - 1;
-    dragOffsetBeats = xToBeat ((float) e.x) - start;
-    dragMoved = true;   // a new note is not deleted on mouse up
+    dragMode = DragMode::resizeRight;
+    dragFixedEdge = start;
+    dragMoved = true;
     addedNote = true;
 
     processor.auditionSlice (slice);
-    processor.setPattern (editPattern, false);
-    editPattern = processor.getCurrent()->pattern;
+    publishEdit (n);
+}
 
-    // setPattern sorts the notes, so find the new one again.
+void PianoRoll::publishEdit (const PatternNote& tracked)
+{
+    processor.setPattern (editPattern, false);
+    snap = processor.getCurrent();
+    editPattern = snap->pattern;
+
+    dragNote = -1;
     for (int i = 0; i < (int) editPattern.notes.size(); ++i)
-    {
-        const auto& other = editPattern.notes[(size_t) i];
-        if (other.slice == slice && std::abs (other.startBeat - start) < 1.0e-9)
+        if (sameNote (editPattern.notes[(size_t) i], tracked))
+        {
             dragNote = i;
-    }
+            break;
+        }
+
+    hoverNote = dragNote;
+    repaint();
 }
 
 void PianoRoll::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragNote < 0 || dragNote >= (int) editPattern.notes.size())
-        return;
-
-    if (e.getDistanceFromDragStart() < 3 && ! dragMoved)
+    if (dragMode == DragMode::none || dragNote < 0 || dragNote >= (int) editPattern.notes.size())
         return;
 
     auto& n = editPattern.notes[(size_t) dragNote];
     const double step = editPattern.stepBeats;
-    const double maxStart = editPattern.lengthBeats() - n.lengthBeats;
+    const double length = editPattern.lengthBeats();
+    const double snapped = std::round (xToBeat (e.position.x) / step) * step;
 
+    if (dragMode == DragMode::resizeRight)
+    {
+        const double minLength = juce::jmin (step, n.lengthBeats);
+        const double end = juce::jlimit (dragFixedEdge + minLength, length, snapped);
+        if (std::abs (end - (n.startBeat + n.lengthBeats)) > 1.0e-9)
+        {
+            n.lengthBeats = end - n.startBeat;
+            n.fixedLength = true;
+            publishEdit (n);
+        }
+        return;
+    }
+
+    if (dragMode == DragMode::resizeLeft)
+    {
+        const double minLength = juce::jmin (step, n.lengthBeats);
+        const double start = juce::jlimit (0.0, dragFixedEdge - minLength, snapped);
+        if (std::abs (start - n.startBeat) > 1.0e-9)
+        {
+            n.startBeat = start;
+            n.lengthBeats = dragFixedEdge - start;
+            n.fixedLength = true;
+            publishEdit (n);
+        }
+        return;
+    }
+
+    // Move.
+    if (e.getDistanceFromDragStart() < 3 && ! dragMoved)
+        return;
+
+    const double maxStart = length - n.lengthBeats;
     const double start = juce::jlimit (0.0, juce::jmax (0.0, maxStart),
-                                       std::round ((xToBeat ((float) e.x) - dragOffsetBeats) / step) * step);
-    const int slice = juce::jlimit (0, numRows() - 1, yToSlice ((float) e.y));
+                                       std::round ((xToBeat (e.position.x) - dragOffsetBeats) / step) * step);
+    const int slice = juce::jlimit (0, numRows() - 1, yToSlice (e.position.y));
 
     if (! dragMoved || std::abs (start - n.startBeat) > 1.0e-9 || slice != n.slice)
     {
-        const bool sliceChanged = slice != n.slice;
+        if (slice != n.slice)
+            processor.auditionSlice (slice);
+
         n.startBeat = start;
         n.slice = slice;
         dragMoved = true;
-
-        if (sliceChanged)
-            processor.auditionSlice (slice);
-
-        // Publish without re-sorting so the dragged index stays valid.
-        Pattern copy = editPattern;
-        processor.setPattern (copy, false);
-        snap = processor.getCurrent();
-
-        for (int i = 0; i < (int) snap->pattern.notes.size(); ++i)
-        {
-            const auto& other = snap->pattern.notes[(size_t) i];
-            if (other.slice == n.slice && std::abs (other.startBeat - n.startBeat) < 1.0e-9)
-            {
-                dragNote = i;
-                break;
-            }
-        }
-        editPattern = snap->pattern;
-        repaint();
+        publishEdit (n);
     }
 }
 
 void PianoRoll::mouseUp (const juce::MouseEvent&)
 {
-    if (dragNote >= 0 && ! dragMoved && dragNote < (int) editPattern.notes.size())
+    if (dragMode == DragMode::move && dragNote >= 0 && ! dragMoved && dragNote < (int) editPattern.notes.size())
     {
         editPattern.notes.erase (editPattern.notes.begin() + dragNote);
         processor.setPattern (editPattern);
     }
-    else if (dragNote >= 0 && (dragMoved || addedNote))
+    else if (dragNote >= 0 && dragMoved)
     {
         processor.commitPatternToHistory();
     }
 
+    dragMode = DragMode::none;
     dragNote = -1;
     dragMoved = false;
+    addedNote = false;
     repaint();
 }
 
 void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    const int hit = noteAt (e.position);
-    if (hit < 0 || snap == nullptr)
+    if (snap == nullptr || numRows() == 0)
+        return;
+
+    // Ctrl + wheel over a note: pitch.
+    if (e.mods.isCommandDown())
     {
-        Component::mouseWheelMove (e, wheel);   // let the viewport scroll
+        const int hit = noteAt (e.position);
+        if (hit >= 0)
+        {
+            auto pattern = snap->pattern;
+            auto& n = pattern.notes[(size_t) hit];
+            const int range = processor.getBendRange();
+            const float amount = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
+            const int delta = amount > 0 ? 1 : (amount < 0 ? -1 : 0);
+            n.pitch = juce::jlimit (-range, range, n.pitch + delta);
+            processor.setPattern (pattern);
+        }
         return;
     }
 
-    auto pattern = snap->pattern;
-    auto& n = pattern.notes[(size_t) hit];
-    const int range = processor.getBendRange();
-    const int delta = wheel.deltaY > 0 ? 1 : (wheel.deltaY < 0 ? -1 : 0);
-    n.pitch = juce::jlimit (-range, range, n.pitch + delta);
-    processor.setPattern (pattern);
+    // Shift + wheel: vertical zoom. (Some systems turn Shift + wheel into a sideways scroll.)
+    if (e.mods.isShiftDown())
+    {
+        const float amount = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
+        if (std::abs (amount) > 0.0f)
+            zoomAround (1.0f, amount > 0 ? 1.2f : 1.0f / 1.2f, e.position);
+        return;
+    }
+
+    // Sideways scroll (trackpad) scrolls; the normal wheel zooms horizontally.
+    if (std::abs (wheel.deltaX) > std::abs (wheel.deltaY))
+    {
+        Component::mouseWheelMove (e, wheel);
+        return;
+    }
+
+    if (std::abs (wheel.deltaY) > 0.0f)
+        zoomAround (wheel.deltaY > 0 ? 1.25f : 1.0f / 1.25f, 1.0f, e.position);
 }

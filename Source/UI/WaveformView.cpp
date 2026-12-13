@@ -285,13 +285,13 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
         {
             juce::PopupMenu menu;
             menu.addItem (1, "Dodaj marker ovdje");
-            menu.addItem (2, "Obrisi sve markere (Lazy)");
+            menu.addItem (2, "Isprazni piano roll (CLEAR)");
             const int position = xToSample ((float) e.x);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
                                 [this, position] (int result)
                                 {
                                     if (result == 1) processor.addMarker (position);
-                                    if (result == 2) processor.clearMarkers();
+                                    if (result == 2) processor.clearPatternAndSlices();
                                 });
         }
         return;

@@ -409,8 +409,19 @@ void SlagalicaProcessor::timerCallback()
         lastBarsIndex = barsIndex;
         lastGridIndex = gridIndex;
         std::fill (lockedSteps.begin(), lockedSteps.end(), 0);   // old locks do not fit the new grid
-        if (current->numSlices() > 0)
+
+        if (current->numSlices() > 0 && ! current->pattern.notes.empty())
+        {
             randomize();
+        }
+        else
+        {
+            // An empty piano roll stays empty, just with the new length / grid.
+            Pattern empty;
+            empty.bars = PatternTools::barsFromIndex (barsIndex);
+            empty.stepBeats = PatternTools::gridStepBeats (gridIndex);
+            applyPattern (empty, true);
+        }
     }
 }
 
@@ -440,7 +451,7 @@ void SlagalicaProcessor::remapPatternSlices (Snapshot& s) const
         n.slice = n.slice % count;
 }
 
-void SlagalicaProcessor::rechop()
+void SlagalicaProcessor::rechop (bool makePatternIfEmpty)
 {
     const int mode = getChopMode();
     auto s = std::make_shared<Snapshot> (*current);
@@ -481,7 +492,7 @@ void SlagalicaProcessor::rechop()
         s->sliceStarts.clear();
     }
 
-    const bool needsPattern = s->numSlices() > 0 && s->pattern.notes.empty();
+    const bool needsPattern = makePatternIfEmpty && s->numSlices() > 0 && s->pattern.notes.empty();
 
     publish (s);
     lastChopMode = mode;
@@ -746,6 +757,29 @@ void SlagalicaProcessor::clearMarkers()
     rechop();
 }
 
+void SlagalicaProcessor::clearPatternAndSlices()
+{
+    auto s = std::make_shared<Snapshot> (*current);
+
+    if (s->sample != nullptr && getChopMode() != chopEqual)
+    {
+        s->sliceStarts = Slicer::equal (s->sample->getNumSamples(), 8);
+        if ((int) s->sliceStarts.size() > getMaxSlices())
+            s->sliceStarts.resize ((size_t) getMaxSlices());
+        lazyMarkers = s->sliceStarts;
+    }
+
+    s->pattern.notes.clear();
+    s->pattern.bars = PatternTools::barsFromIndex ((int) pBars->load());
+    s->pattern.stepBeats = PatternTools::gridStepBeats ((int) pGrid->load());
+    std::fill (lockedSteps.begin(), lockedSteps.end(), 0);
+    resizeLocks (s->pattern.numSteps());
+
+    publish (s);
+    pushHistory (s->pattern);
+    sendChangeMessage();
+}
+
 void SlagalicaProcessor::lazyTap()
 {
     if (current->sample == nullptr)
@@ -837,7 +871,7 @@ bool SlagalicaProcessor::loadFile (const juce::File& file, juce::String& error)
     historyIndex = -1;
     publish (s);
 
-    rechop();   // chops the new sample and makes a first pattern
+    rechop (true);   // chops the new sample and makes a first pattern
     return true;
 }
 

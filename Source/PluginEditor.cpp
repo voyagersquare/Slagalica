@@ -44,8 +44,8 @@ MainView::MainView (SlagalicaProcessor& p)
     setupButton (tapButton, "TAP", "Lazy chop: dok sample svira, pritisni TAP (ili tipku T) da postavis marker");
     tapButton.onClick = [this] { processor.lazyTap(); };
 
-    setupButton (clearButton, "CLEAR", "Obrisi sve markere i prijedi u Lazy mod");
-    clearButton.onClick = [this] { processor.clearMarkers(); };
+    setupButton (clearButton, "CLEAR", "Isprazni piano roll. Equal zadrzava broj sliceova, Lazy i Transient se vracaju na 8 jednakih dijelova.");
+    clearButton.onClick = [this] { processor.clearPatternAndSlices(); };
 
     // Pattern
     setupChoice (bars, "bars", "BARS", "Duljina patterna u taktovima (4/4)");
@@ -134,7 +134,8 @@ MainView::MainView (SlagalicaProcessor& p)
 
     // Piano roll
     rollViewport.setViewedComponent (&pianoRoll, false);
-    rollViewport.setScrollBarsShown (true, false);
+    rollViewport.setScrollBarsShown (true, true);
+    pianoRoll.setViewport (&rollViewport);
     addAndMakeVisible (rollViewport);
 
     addAndMakeVisible (scanlines);   // last, so it is drawn over everything
@@ -262,7 +263,7 @@ void MainView::paint (juce::Graphics& g)
     g.setFont (LF::monoFont (10.5f));
     g.drawText ("klik = sviraj slice   dvoklik = novi marker   povuci marker = pomakni   desni klik = obrisi",
                 samplePanel.withHeight (18).withTrimmedLeft (130).withTrimmedRight (40), juce::Justification::centredRight);
-    g.drawText ("klik = dodaj/obrisi notu   povuci = pomakni   kotacic = pitch   desni klik = pitch 0   klik na brojeve taktova = lock",
+    g.drawText ("klik = nota   rub note = duljina   kotacic = zoom   shift+kotacic = vert. zoom   ctrl+kotacic = pitch   klik na takt = lock",
                 rollPanel.withHeight (18).withTrimmedLeft (150).withTrimmedRight (40), juce::Justification::centredRight);
 }
 
@@ -379,9 +380,7 @@ void MainView::resized()
     rollViewport.setBounds (rollInner);
     scanlines.setBounds (getLocalBounds());
 
-    const int contentHeight = pianoRoll.getIdealHeight (rollViewport.getHeight());
-    const int scrollbar = contentHeight > rollViewport.getHeight() ? rollViewport.getScrollBarThickness() : 0;
-    pianoRoll.setSize (rollViewport.getWidth() - scrollbar, contentHeight);
+    pianoRoll.updateLayout();
 }
 
 //==============================================================================
