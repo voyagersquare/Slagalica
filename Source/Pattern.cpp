@@ -93,7 +93,7 @@ int pitchToBend (int semitones, int bendRange)
 
 juce::MidiFile toMidiFile (const Pattern& pattern, int rootNote, int bendRange, double bpm)
 {
-    constexpr int ppq = 960;
+    static constexpr int ppq = 960;
     auto toTicks = [] (double beats) { return (double) juce::roundToInt (beats * ppq); };
 
     juce::MidiMessageSequence seq;
