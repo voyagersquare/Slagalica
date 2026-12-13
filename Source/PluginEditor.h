@@ -1,0 +1,116 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "PluginProcessor.h"
+#include "UI/SlagalicaLookAndFeel.h"
+#include "UI/WaveformView.h"
+#include "UI/PianoRoll.h"
+#include "UI/DragMidiButton.h"
+
+// The whole user interface, laid out at a fixed design size.
+// The editor scales it to the window size.
+class MainView : public juce::Component,
+                 public juce::FileDragAndDropTarget,
+                 private juce::ChangeListener,
+                 private juce::Timer
+{
+public:
+    static constexpr int designWidth = 1300;
+    static constexpr int designHeight = 840;
+
+    explicit MainView (SlagalicaProcessor& p);
+    ~MainView() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int, int) override;
+
+private:
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+
+    struct Knob
+    {
+        juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
+        juce::Label label;
+        std::unique_ptr<SliderAttachment> attachment;
+    };
+
+    struct Choice
+    {
+        juce::ComboBox box;
+        juce::Label label;
+        std::unique_ptr<ComboAttachment> attachment;
+    };
+
+    void setupKnob (Knob&, const juce::String& paramId, const juce::String& text, const juce::String& tooltip);
+    void setupChoice (Choice&, const juce::String& paramId, const juce::String& text, const juce::String& tooltip);
+    void setupButton (juce::TextButton&, const juce::String& text, const juce::String& tooltip);
+    static void placeKnob (Knob&, juce::Rectangle<int> area);
+    static void placeChoice (Choice&, juce::Rectangle<int> area);
+
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    void refreshAll();
+    void loadFile (const juce::File& file);
+    void openLoadDialog();
+    void openSaveMidiDialog();
+    void togglePlaySample();
+
+    SlagalicaProcessor& processor;
+
+    // Header
+    juce::TextButton loadButton, previewButton, saveMidiButton;
+    juce::Label fileLabel, infoLabel;
+    DragMidiButton dragButton;
+
+    // Sample
+    WaveformView waveform;
+
+    // Chop
+    Choice chopMode, slices;
+    Knob sensitivity;
+    juce::TextButton playSampleButton, tapButton, clearButton;
+
+    // Pattern
+    Choice bars, grid;
+    Knob density, repeat, pitchChance, pitchRange, gate;
+    juce::TextButton randomizeButton;
+
+    // Sampler
+    Knob volume, attack, release, bendRange, rootNote;
+    juce::TextButton monoButton, oneShotButton;
+    std::unique_ptr<ButtonAttachment> monoAttachment, oneShotAttachment;
+
+    // Piano roll
+    juce::Viewport rollViewport;
+    PianoRoll pianoRoll;
+
+    juce::Rectangle<int> headerArea, samplePanel, chopPanel, patternPanel, samplerPanel, rollPanel;
+    std::unique_ptr<juce::FileChooser> chooser;
+    bool playingSample = false;
+    bool focusGrabbed = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainView)
+};
+
+class SlagalicaEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit SlagalicaEditor (SlagalicaProcessor&);
+    ~SlagalicaEditor() override;
+
+    void resized() override;
+
+private:
+    SlagalicaLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltips { this, 600 };
+    MainView view;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaEditor)
+};

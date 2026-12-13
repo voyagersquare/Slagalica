@@ -1,0 +1,807 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace
+{
+const juce::StringArray sliceCountNames { "2", "4", "8", "16", "32", "64" };
+const int sliceCounts[] = { 2, 4, 8, 16, 32, 64 };
+
+juce::String joinInts (const std::vector<int>& values)
+{
+    juce::StringArray parts;
+    for (auto v : values)
+        parts.add (juce::String (v));
+    return parts.joinIntoString (",");
+}
+
+std::vector<int> splitInts (const juce::String& text)
+{
+    std::vector<int> values;
+    for (auto& part : juce::StringArray::fromTokens (text, ",", {}))
+        if (part.trim().isNotEmpty())
+            values.push_back (part.getIntValue());
+    return values;
+}
+}
+
+SlagalicaProcessor::SlagalicaProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMS", createLayout())
+{
+    formatManager.registerBasicFormats();
+
+    pChopMode    = apvts.getRawParameterValue ("chopMode");
+    pSlices      = apvts.getRawParameterValue ("slices");
+    pSensitivity = apvts.getRawParameterValue ("sensitivity");
+    pBars        = apvts.getRawParameterValue ("bars");
+    pGrid        = apvts.getRawParameterValue ("grid");
+    pDensity     = apvts.getRawParameterValue ("density");
+    pRepeat      = apvts.getRawParameterValue ("repeat");
+    pPitchChance = apvts.getRawParameterValue ("pitchChance");
+    pPitchRange  = apvts.getRawParameterValue ("pitchRange");
+    pGate        = apvts.getRawParameterValue ("gate");
+    pVolume      = apvts.getRawParameterValue ("volume");
+    pAttack      = apvts.getRawParameterValue ("attack");
+    pRelease     = apvts.getRawParameterValue ("release");
+    pBendRange   = apvts.getRawParameterValue ("bendRange");
+    pRootNote    = apvts.getRawParameterValue ("rootNote");
+    pMono        = apvts.getRawParameterValue ("mono");
+    pOneShot     = apvts.getRawParameterValue ("oneShot");
+
+    publish (std::make_shared<Snapshot>());
+    rememberChopSettings();
+    startTimer (100);
+}
+
+SlagalicaProcessor::~SlagalicaProcessor()
+{
+    stopTimer();
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLayout()
+{
+    using namespace juce;
+    AudioProcessorValueTreeState::ParameterLayout layout;
+
+    auto percent = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; });
+    auto ms = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, v < 10.0f ? 1 : 0) + " ms"; });
+    auto db = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; });
+
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "chopMode", 1 }, "Chop Mode",
+                                                        StringArray { "Equal", "Lazy", "Transient" }, 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "slices", 1 }, "Slices", sliceCountNames, 3));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "sensitivity", 1 }, "Sensitivity",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f, percent));
+
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "bars", 1 }, "Bars", PatternTools::barNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "grid", 1 }, "Grid", PatternTools::gridNames(), 2));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "density", 1 }, "Density",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 75.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "repeat", 1 }, "Repeat",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 15.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "pitchChance", 1 }, "Pitch Chance",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "pitchRange", 1 }, "Pitch Range", 1, 24, 12,
+                                                     AudioParameterIntAttributes().withLabel ("st")));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "gate", 1 }, "Gate",
+                                                       NormalisableRange<float> (10.0f, 100.0f, 1.0f), 100.0f, percent));
+
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volume",
+                                                       NormalisableRange<float> (-48.0f, 6.0f, 0.1f), 0.0f, db));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "attack", 1 }, "Attack",
+                                                       NormalisableRange<float> (0.0f, 200.0f, 0.1f, 0.4f), 1.0f, ms));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "release", 1 }, "Release",
+                                                       NormalisableRange<float> (1.0f, 2000.0f, 0.1f, 0.35f), 20.0f, ms));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "bendRange", 1 }, "Bend Range", 1, 48, 24,
+                                                     AudioParameterIntAttributes().withLabel ("st")));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "rootNote", 1 }, "Root Note", 0, 127, 36,
+                                                     AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
+                                                     {
+                                                         return SlagalicaProcessor::noteName (v);
+                                                     })));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "mono", 1 }, "Mono", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "oneShot", 1 }, "One Shot", false));
+
+    return layout;
+}
+
+juce::String SlagalicaProcessor::noteName (int midiNote)
+{
+    // C3 = 60, the naming used by FL Studio, Cubase and many other DAWs.
+    return juce::MidiMessage::getMidiNoteName (midiNote, true, true, 3);
+}
+
+int SlagalicaProcessor::getRootNote() const   { return juce::jlimit (0, 127, (int) pRootNote->load()); }
+int SlagalicaProcessor::getBendRange() const  { return juce::jlimit (1, 48, (int) pBendRange->load()); }
+int SlagalicaProcessor::getChopMode() const   { return juce::jlimit (0, 2, (int) pChopMode->load()); }
+int SlagalicaProcessor::getMaxSlices() const  { return juce::jlimit (1, Slicer::maxSlices, 128 - getRootNote()); }
+
+//==============================================================================
+bool SlagalicaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void SlagalicaProcessor::prepareToPlay (double sampleRate, int)
+{
+    currentSampleRate = sampleRate;
+    engine.prepare (sampleRate);
+    previewBeat = 0.0;
+    wasPreviewing = false;
+}
+
+void SlagalicaProcessor::pushCommand (Command c)
+{
+    const auto scope = commandFifo.write (1);
+    if (scope.blockSize1 > 0)
+        commands[(size_t) scope.startIndex1] = c;
+    else if (scope.blockSize2 > 0)
+        commands[(size_t) scope.startIndex2] = c;
+}
+
+void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    {
+        const juce::SpinLock::ScopedTryLockType lock (snapshotLock);
+        if (lock.isLocked() && audioSnapshot != liveSnapshot)
+            audioSnapshot = liveSnapshot;
+    }
+
+    if (audioSnapshot == nullptr)
+    {
+        midi.clear();
+        return;
+    }
+
+    const Snapshot& snap = *audioSnapshot;
+    engine.setSample (snap.sample.get());
+
+    SamplerEngine::Settings settings;
+    settings.gain = juce::Decibels::decibelsToGain (pVolume->load(), -48.0f);
+    settings.attackMs = pAttack->load();
+    settings.releaseMs = pRelease->load();
+    settings.mono = pMono->load() > 0.5f;
+    settings.oneShot = pOneShot->load() > 0.5f;
+    engine.setSettings (settings);
+
+    const int rootNote = getRootNote();
+    const int bendRange = getBendRange();
+
+    // Host transport.
+    double bpm = 120.0;
+    bool hostPlaying = false;
+    double hostPpq = 0.0;
+    bool hasPpq = false;
+
+    if (auto* hostPlayHead = getPlayHead())
+    {
+        if (auto pos = hostPlayHead->getPosition())
+        {
+            if (auto b = pos->getBpm())
+                bpm = juce::jlimit (20.0, 999.0, *b);
+
+            hostPlaying = pos->getIsPlaying();
+
+            if (auto ppq = pos->getPpqPosition())
+            {
+                hostPpq = *ppq;
+                hasPpq = true;
+            }
+        }
+    }
+    hostBpm = bpm;
+
+    // Commands from the editor.
+    while (commandFifo.getNumReady() > 0)
+    {
+        Command c;
+        {
+            const auto scope = commandFifo.read (1);
+            c = scope.blockSize1 > 0 ? commands[(size_t) scope.startIndex1] : commands[(size_t) scope.startIndex2];
+        }
+
+        if (c.type == Command::auditionSlice)
+            engine.startVoice (SamplerEngine::auditionTag, c.a, snap.sliceRange (c.a), 0.0f, 0.9f);
+        else if (c.type == Command::auditionRange)
+            engine.startVoice (SamplerEngine::auditionTag, -1, { c.a, c.b }, 0.0f, 0.9f);
+        else
+            engine.releaseTag (SamplerEngine::auditionTag);
+    }
+
+    // Internal pattern preview, as note events with sample offsets.
+    struct PreviewEvent { int offset; bool isOn; int note; int pitch; int velocity; };
+    std::array<PreviewEvent, 512> previewEvents;
+    int numPreviewEvents = 0;
+
+    const bool previewNow = previewOn.load() && snap.numSlices() > 0 && ! snap.pattern.notes.empty();
+
+    if (previewNow)
+    {
+        const double length = snap.pattern.lengthBeats();
+
+        if (! wasPreviewing)
+            previewBeat = 0.0;
+
+        if (hostPlaying && hasPpq)
+            previewBeat = std::fmod (std::fmod (hostPpq, length) + length, length);
+
+        const double beatsPerSample = bpm / 60.0 / currentSampleRate;
+        const double b0 = previewBeat;
+        const double b1 = b0 + numSamples * beatsPerSample;
+
+        auto collect = [&] (double from, double to, double shift)
+        {
+            for (const auto& n : snap.pattern.notes)
+            {
+                const int note = rootNote + (n.slice % snap.numSlices());
+                if (note > 127)
+                    continue;
+
+                auto addEvent = [&] (double beat, bool isOn)
+                {
+                    if (beat < from || beat >= to || numPreviewEvents >= (int) previewEvents.size())
+                        return;
+
+                    const int offset = juce::jlimit (0, numSamples - 1, (int) ((beat + shift - b0) / beatsPerSample));
+                    previewEvents[(size_t) numPreviewEvents++] = { offset, isOn, note, n.pitch, n.velocity };
+                };
+
+                double end = juce::jmin (length, n.startBeat + n.lengthBeats);
+                if (end >= length)
+                    end -= length;
+
+                addEvent (n.startBeat, true);
+                addEvent (end, false);
+            }
+        };
+
+        if (b1 <= length)
+        {
+            collect (b0, b1, 0.0);
+        }
+        else
+        {
+            collect (b0, length, 0.0);
+            collect (0.0, b1 - length, length);
+        }
+
+        std::sort (previewEvents.begin(), previewEvents.begin() + numPreviewEvents,
+                   [] (const PreviewEvent& a, const PreviewEvent& b)
+                   {
+                       if (a.offset != b.offset)
+                           return a.offset < b.offset;
+                       return ! a.isOn && b.isOn;   // note-offs first
+                   });
+
+        previewBeat = std::fmod (b1, length);
+        previewBeatForUI = previewBeat;
+    }
+    else
+    {
+        if (wasPreviewing)
+            engine.releaseAll (false);
+
+        previewBeatForUI = -1.0;
+    }
+
+    wasPreviewing = previewNow;
+
+    // Render, handling host MIDI and preview events sample-accurately.
+    auto handleNoteOn = [&] (int note, float semitones, float velocity)
+    {
+        const int slice = note - rootNote;
+        if (slice >= 0 && slice < snap.numSlices())
+            engine.startVoice (note, slice, snap.sliceRange (slice), semitones, velocity);
+    };
+
+    auto hostIt = midi.cbegin();
+    int previewIndex = 0;
+    int position = 0;
+
+    for (;;)
+    {
+        const int hostTime = hostIt != midi.cend() ? (*hostIt).samplePosition : std::numeric_limits<int>::max();
+        const int previewTime = previewIndex < numPreviewEvents ? previewEvents[(size_t) previewIndex].offset
+                                                                : std::numeric_limits<int>::max();
+
+        if (hostTime == std::numeric_limits<int>::max() && previewTime == std::numeric_limits<int>::max())
+            break;
+
+        const int eventTime = juce::jlimit (position, numSamples, juce::jmin (hostTime, previewTime));
+        if (eventTime > position)
+        {
+            engine.render (buffer, position, eventTime - position);
+            position = eventTime;
+        }
+
+        if (previewTime <= hostTime)
+        {
+            const auto& e = previewEvents[(size_t) previewIndex++];
+            if (e.isOn)
+                handleNoteOn (e.note, (float) juce::jlimit (-bendRange, bendRange, e.pitch), e.velocity / 127.0f);
+            else
+                engine.releaseTag (e.note);
+        }
+        else
+        {
+            const auto msg = (*hostIt).getMessage();
+            ++hostIt;
+
+            if (msg.isNoteOn())
+                handleNoteOn (msg.getNoteNumber(), currentBend * (float) bendRange, msg.getFloatVelocity());
+            else if (msg.isNoteOff())
+                engine.releaseTag (msg.getNoteNumber());
+            else if (msg.isPitchWheel())
+                currentBend = juce::jlimit (-1.0f, 1.0f, (msg.getPitchWheelValue() - 8192) / 8192.0f);
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                engine.releaseAll (true);
+        }
+    }
+
+    if (position < numSamples)
+        engine.render (buffer, position, numSamples - position);
+
+    midi.clear();
+}
+
+//==============================================================================
+void SlagalicaProcessor::publish (std::shared_ptr<const Snapshot> snapshot)
+{
+    current = snapshot;
+
+    {
+        const juce::SpinLock::ScopedLockType lock (snapshotLock);
+        std::swap (liveSnapshot, snapshot);
+    }
+
+    // The old snapshot may still be in use by the audio thread; free it later
+    // on the message thread.
+    const juce::ScopedLock sl (graveyardLock);
+    if (snapshot != nullptr)
+        graveyard.push_back (std::move (snapshot));
+}
+
+void SlagalicaProcessor::timerCallback()
+{
+    {
+        const juce::ScopedLock sl (graveyardLock);
+        graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(),
+                                         [] (const std::shared_ptr<const Snapshot>& s) { return s.use_count() <= 1; }),
+                         graveyard.end());
+    }
+
+    const int mode = getChopMode();
+    const int slicesIndex = (int) pSlices->load();
+    const float sensitivity = pSensitivity->load();
+    const int barsIndex = (int) pBars->load();
+    const int gridIndex = (int) pGrid->load();
+
+    bool needsChop = mode != lastChopMode;
+    if (mode == chopEqual && slicesIndex != lastSlicesIndex) needsChop = true;
+    if (mode == chopTransient && std::abs (sensitivity - lastSensitivity) > 0.01f) needsChop = true;
+
+    const bool needsPattern = barsIndex != lastBarsIndex || gridIndex != lastGridIndex;
+
+    if (needsChop)
+        rechop();   // also remembers the settings
+
+    if (needsPattern)
+    {
+        lastBarsIndex = barsIndex;
+        lastGridIndex = gridIndex;
+        if (current->numSlices() > 0)
+            randomize();
+    }
+}
+
+void SlagalicaProcessor::rememberChopSettings()
+{
+    lastChopMode = getChopMode();
+    lastSlicesIndex = (int) pSlices->load();
+    lastSensitivity = pSensitivity->load();
+    lastBarsIndex = (int) pBars->load();
+    lastGridIndex = (int) pGrid->load();
+}
+
+int SlagalicaProcessor::minMarkerGap() const
+{
+    if (current->sample == nullptr)
+        return 64;
+    return juce::jmax (64, (int) (0.01 * current->sample->sampleRate));
+}
+
+void SlagalicaProcessor::remapPatternSlices (Snapshot& s) const
+{
+    const int count = s.numSlices();
+    if (count <= 0)
+        return;
+
+    for (auto& n : s.pattern.notes)
+        n.slice = n.slice % count;
+}
+
+void SlagalicaProcessor::rechop()
+{
+    const int mode = getChopMode();
+    auto s = std::make_shared<Snapshot> (*current);
+
+    if (s->sample != nullptr)
+    {
+        const auto& sample = *s->sample;
+
+        switch (mode)
+        {
+            case chopEqual:
+                s->sliceStarts = Slicer::equal (sample.getNumSamples(),
+                                                sliceCounts[juce::jlimit (0, 5, (int) pSlices->load())]);
+                break;
+
+            case chopTransient:
+                s->sliceStarts = Slicer::transients (sample.buffer, sample.sampleRate,
+                                                     pSensitivity->load() / 100.0f, getMaxSlices());
+                break;
+
+            case chopLazy:
+            default:
+                if (lazyMarkers.empty())
+                    lazyMarkers = s->sliceStarts.empty() ? std::vector<int> { 0 } : s->sliceStarts;
+
+                s->sliceStarts = lazyMarkers;
+                break;
+        }
+
+        const int maxSlices = getMaxSlices();
+        if ((int) s->sliceStarts.size() > maxSlices)
+            s->sliceStarts.resize ((size_t) maxSlices);
+
+        remapPatternSlices (*s);
+    }
+    else
+    {
+        s->sliceStarts.clear();
+    }
+
+    const bool needsPattern = s->numSlices() > 0 && s->pattern.notes.empty();
+
+    publish (s);
+    lastChopMode = mode;
+    lastSlicesIndex = (int) pSlices->load();
+    lastSensitivity = pSensitivity->load();
+
+    if (needsPattern)
+        randomize();
+
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::randomize()
+{
+    auto s = std::make_shared<Snapshot> (*current);
+
+    GeneratorSettings g;
+    g.numSlices = s->numSlices();
+    g.bars = PatternTools::barsFromIndex ((int) pBars->load());
+    g.stepBeats = PatternTools::gridStepBeats ((int) pGrid->load());
+    g.density = pDensity->load() / 100.0f;
+    g.repeat = pRepeat->load() / 100.0f;
+    g.pitchChance = pPitchChance->load() / 100.0f;
+    g.pitchRange = juce::jmin ((int) pPitchRange->load(), getBendRange());
+    g.gate = pGate->load() / 100.0f;
+
+    s->pattern = PatternTools::generate (g, random);
+    lastBarsIndex = (int) pBars->load();
+    lastGridIndex = (int) pGrid->load();
+
+    publish (s);
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::setPattern (const Pattern& newPattern)
+{
+    auto s = std::make_shared<Snapshot> (*current);
+    s->pattern = newPattern;
+    s->pattern.sortNotes();
+    publish (s);
+    sendChangeMessage();
+}
+
+//==============================================================================
+void SlagalicaProcessor::setSliceStartsFromEdit (std::vector<int> starts)
+{
+    if (current->sample == nullptr)
+        return;
+
+    Slicer::tidy (starts, current->sample->getNumSamples(), minMarkerGap());
+
+    const int maxSlices = getMaxSlices();
+    if ((int) starts.size() > maxSlices)
+        starts.resize ((size_t) maxSlices);
+
+    auto s = std::make_shared<Snapshot> (*current);
+    s->sliceStarts = starts;
+    remapPatternSlices (*s);
+    lazyMarkers = starts;
+
+    publish (s);
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::addMarker (int samplePosition)
+{
+    if (current->sample == nullptr)
+        return;
+
+    auto starts = current->sliceStarts;
+    starts.push_back (Slicer::nearestZeroCrossing (current->sample->buffer, samplePosition, 64));
+    setSliceStartsFromEdit (starts);
+}
+
+void SlagalicaProcessor::moveMarker (int index, int samplePosition)
+{
+    auto starts = current->sliceStarts;
+    if (current->sample == nullptr || index <= 0 || index >= (int) starts.size())
+        return;
+
+    const int gap = minMarkerGap();
+    const int low = starts[(size_t) index - 1] + gap;
+    const int high = (index + 1 < (int) starts.size() ? starts[(size_t) index + 1] : current->sample->getNumSamples()) - gap;
+    if (high <= low)
+        return;
+
+    starts[(size_t) index] = juce::jlimit (low, high, samplePosition);
+
+    auto s = std::make_shared<Snapshot> (*current);
+    s->sliceStarts = starts;
+    lazyMarkers = starts;
+    publish (s);
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::removeMarker (int index)
+{
+    auto starts = current->sliceStarts;
+    if (index <= 0 || index >= (int) starts.size())
+        return;
+
+    starts.erase (starts.begin() + index);
+    setSliceStartsFromEdit (starts);
+}
+
+void SlagalicaProcessor::clearMarkers()
+{
+    lazyMarkers = { 0 };
+
+    if (auto* p = apvts.getParameter ("chopMode"))
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) chopLazy));
+
+    rechop();
+}
+
+void SlagalicaProcessor::lazyTap()
+{
+    if (current->sample == nullptr)
+        return;
+
+    const double pos = engine.playheadSample.load();
+    if (pos < 0.0)
+        return;
+
+    if (getChopMode() != chopLazy)
+    {
+        lazyMarkers = current->sliceStarts;
+        if (auto* p = apvts.getParameter ("chopMode"))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) chopLazy));
+        lastChopMode = chopLazy;
+    }
+
+    addMarker ((int) pos);
+}
+
+//==============================================================================
+void SlagalicaProcessor::auditionSlice (int slice)        { pushCommand ({ Command::auditionSlice, slice, 0 }); }
+void SlagalicaProcessor::stopAudition()                   { pushCommand ({ Command::stopAudition, 0, 0 }); }
+
+void SlagalicaProcessor::playWholeSample()
+{
+    if (current->sample != nullptr)
+        pushCommand ({ Command::auditionRange, 0, current->sample->getNumSamples() });
+}
+
+void SlagalicaProcessor::setPreviewing (bool shouldPreview)
+{
+    previewOn = shouldPreview;
+    sendChangeMessage();
+}
+
+//==============================================================================
+std::shared_ptr<SampleData> SlagalicaProcessor::readSample (juce::AudioFormatReader& reader, const juce::String& path) const
+{
+    constexpr double maxSeconds = 600.0;
+    const auto length = (int) juce::jmin ((juce::int64) (maxSeconds * reader.sampleRate), reader.lengthInSamples);
+    if (length <= 0)
+        return nullptr;
+
+    auto data = std::make_shared<SampleData>();
+    data->sampleRate = reader.sampleRate > 0 ? reader.sampleRate : 44100.0;
+    data->filePath = path;
+    data->name = juce::File (path).getFileNameWithoutExtension();
+    data->buffer.setSize (2, length);
+    data->buffer.clear();
+
+    if (reader.numChannels >= 2)
+    {
+        reader.read (&data->buffer, 0, length, 0, true, true);
+    }
+    else
+    {
+        reader.read (&data->buffer, 0, length, 0, true, false);
+        data->buffer.copyFrom (1, 0, data->buffer, 0, 0, length);
+    }
+
+    return data;
+}
+
+bool SlagalicaProcessor::loadFile (const juce::File& file, juce::String& error)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
+    if (reader == nullptr)
+    {
+        error = "Ne mogu otvoriti datoteku: " + file.getFileName();
+        return false;
+    }
+
+    auto data = readSample (*reader, file.getFullPathName());
+    if (data == nullptr)
+    {
+        error = "Datoteka je prazna.";
+        return false;
+    }
+
+    previewOn = false;
+    auto s = std::make_shared<Snapshot> (*current);
+    s->sample = data;
+    s->sliceStarts.clear();
+    s->pattern = {};
+    lazyMarkers.clear();
+    publish (s);
+
+    rechop();   // chops the new sample and makes a first pattern
+    return true;
+}
+
+juce::MemoryBlock SlagalicaProcessor::encodeFlac (const SampleData& sample)
+{
+    juce::MemoryBlock block;
+    juce::FlacAudioFormat flac;
+
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::MemoryOutputStream> (block, false);
+    auto options = juce::AudioFormatWriterOptions{}
+                       .withSampleRate (sample.sampleRate)
+                       .withNumChannels (2)
+                       .withBitsPerSample (24);
+
+    if (auto writer = flac.createWriterFor (stream, options))
+        writer->writeFromAudioSampleBuffer (sample.buffer, 0, sample.getNumSamples());
+    else
+        block.reset();
+
+    return block;
+}
+
+void SlagalicaProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::ValueTree state ("SLAGALICA");
+    state.setProperty ("version", 1, nullptr);
+    state.appendChild (apvts.copyState(), nullptr);
+
+    if (auto sample = current->sample)
+    {
+        state.setProperty ("path", sample->filePath, nullptr);
+        state.setProperty ("name", sample->name, nullptr);
+
+        // Short samples are stored inside the project, so it opens even if the file moved.
+        if (sample->getLengthSeconds() <= 120.0)
+        {
+            auto flac = encodeFlac (*sample);
+            if (flac.getSize() > 0)
+                state.setProperty ("audio", flac, nullptr);
+        }
+    }
+
+    state.setProperty ("slices", joinInts (current->sliceStarts), nullptr);
+    state.setProperty ("lazy", joinInts (lazyMarkers), nullptr);
+    state.appendChild (PatternTools::toValueTree (current->pattern), nullptr);
+
+    juce::MemoryOutputStream out (destData, false);
+    state.writeToStream (out);
+}
+
+void SlagalicaProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto state = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
+    if (! state.hasType ("SLAGALICA"))
+        return;
+
+    auto params = state.getChildWithName (apvts.state.getType());
+    if (params.isValid())
+        apvts.replaceState (params);
+
+    std::shared_ptr<SampleData> sample;
+    const juce::String path = state.getProperty ("path").toString();
+
+    if (auto* audio = state.getProperty ("audio").getBinaryData())
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            formatManager.createReaderFor (std::make_unique<juce::MemoryInputStream> (*audio, false)));
+        if (reader != nullptr)
+            sample = readSample (*reader, path);
+    }
+
+    if (sample == nullptr && path.isNotEmpty())
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (juce::File (path)));
+        if (reader != nullptr)
+            sample = readSample (*reader, path);
+    }
+
+    if (sample != nullptr && state.hasProperty ("name"))
+        sample->name = state.getProperty ("name").toString();
+
+    auto s = std::make_shared<Snapshot>();
+    s->sample = sample;
+    s->pattern = PatternTools::fromValueTree (state.getChildWithName ("PATTERN"));
+    lazyMarkers = splitInts (state.getProperty ("lazy").toString());
+
+    if (sample != nullptr)
+    {
+        s->sliceStarts = splitInts (state.getProperty ("slices").toString());
+        Slicer::tidy (s->sliceStarts, sample->getNumSamples(), 1);
+        if (! lazyMarkers.empty())
+            Slicer::tidy (lazyMarkers, sample->getNumSamples(), 1);
+        remapPatternSlices (*s);
+    }
+
+    publish (s);
+    rememberChopSettings();
+    sendChangeMessage();
+}
+
+//==============================================================================
+bool SlagalicaProcessor::exportMidi (const juce::File& file) const
+{
+    return PatternTools::writeMidiFile (current->pattern, getRootNote(), getBendRange(), hostBpm.load(), file);
+}
+
+juce::File SlagalicaProcessor::writeTempMidiFile() const
+{
+    auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Slagalica");
+    folder.createDirectory();
+
+    juce::String base = "Slagalica";
+    if (current->sample != nullptr && current->sample->name.isNotEmpty())
+        base << "_" << current->sample->name;
+
+    base << "_" << current->pattern.bars << "bar_" << juce::Time::getCurrentTime().formatted ("%H%M%S");
+
+    auto file = folder.getChildFile (juce::File::createLegalFileName (base) + ".mid");
+    if (! exportMidi (file))
+        return {};
+
+    return file;
+}
+
+//==============================================================================
+juce::AudioProcessorEditor* SlagalicaProcessor::createEditor()
+{
+    return new SlagalicaEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SlagalicaProcessor();
+}

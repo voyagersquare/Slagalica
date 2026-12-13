@@ -1,1 +1,66 @@
 # Slagalica
+
+**Slagalica** je VST3 sampler plugin (Windows) koji reže sample na komade (slice) i od njih slaže
+nasumične patterne. Pattern se vidi u pluginovom piano rollu i jednim potezom mišem (drag & drop)
+prebacuje u DAW kao MIDI.
+
+## Kako radi
+
+1. **Učitaj sample** – gumb `LOAD` ili povuci audio datoteku na plugin (WAV, AIFF, FLAC, MP3, OGG).
+2. **Izreži ga** – odaberi `CHOP MODE`:
+   - **Equal** – jednaki dijelovi (2, 4, 8, 16, 32, 64), broj biraš u `SLICES`.
+   - **Transient** – plugin sam nađe udarce; `SENS` određuje osjetljivost.
+   - **Lazy** – ručno: pokreni sample (`PLAY` ili tipka `P`) i u ritmu pritišći `TAP` (ili tipku `T`).
+     Markeri se mogu i ručno uređivati u svakom modu: dvoklik = novi marker, povuci = pomakni,
+     desni klik = obriši. `CLEAR` briše sve markere.
+3. **RANDOMIZE** (ili tipka `R`) – plugin složi nasumični pattern od komada. Svaki novi klik daje novi pattern.
+   - `BARS` – duljina patterna: 1, 2, 4, 8 ili 16 taktova (4/4)
+   - `GRID` – kvantizacija: 1/4, 1/8, 1/16, 1/32, 1/8T, 1/16T
+   - `DENSITY` – koliko koraka mreže dobije notu
+   - `REPEAT` – šansa da nota ponovi prethodni slice
+   - `PITCH %` i `RANGE` – šansa i raspon (± polutonova) promjene pitcha
+   - `GATE` – duljina nota
+4. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
+5. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
+
+Pattern se može i ručno urediti u piano rollu: klik na prazno polje doda notu, klik na notu je obriše,
+povlačenje pomiče notu, kotačić miša mijenja pitch note, a desni klik vraća pitch na 0.
+
+## MIDI mapiranje
+
+- Slice 1 svira na noti `ROOT` (zadano **C1**, MIDI nota 36), slice 2 na C#1 i tako dalje kromatski prema gore.
+- Promjena pitcha zapisuje se kao **pitch bend** prije svake note. `BEND` (zadano ±24 polutona) mora
+  biti isti kao kad je pattern napravljen.
+- `MONO` – novi slice prekida prethodni (klasično za breakove). `1-SHOT` – slice svira do kraja bez obzira na duljinu note.
+- Sample (do 2 minute) sprema se unutar projekta, pa se projekt otvara i kad se originalna datoteka premjesti.
+
+## Instalacija (Windows)
+
+1. Otvori karticu **Actions** na GitHubu, otvori zadnji uspješan build i preuzmi `Slagalica-VST3-Windows`.
+   Kad se napravi tag `v...` (npr. `v0.1.0`), gotov zip se pojavi i pod **Releases**.
+2. Raspakiraj i kopiraj mapu `Slagalica.vst3` u `C:\Program Files\Common Files\VST3\`.
+3. U DAW-u ponovno skeniraj pluginove i dodaj **Slagalica** kao instrument.
+
+## Build iz izvornog koda
+
+Potrebno: CMake 3.22+ i Visual Studio 2022 (C++). JUCE 8.0.9 se preuzima automatski.
+
+```bash
+cmake -B build
+cmake --build build --config Release --target Slagalica_VST3
+```
+
+Plugin se nalazi u `build/Slagalica_artefacts/Release/VST3/Slagalica.vst3`.
+Testovi: `cmake -B build -DSLAGALICA_BUILD_TESTS=ON`, zatim build i pokretanje `SlagalicaTests`.
+
+## Struktura
+
+| Datoteka | Sadržaj |
+|---|---|
+| `Source/PluginProcessor.*` | parametri, rezanje, randomize, preview, spremanje stanja |
+| `Source/Slicer.*` | rezanje na jednake dijelove i detekcija transijenata |
+| `Source/Pattern.*` | generator patterna i MIDI izvoz |
+| `Source/SamplerEngine.*` | reprodukcija sliceova (envelope, pitch, polifonija) |
+| `Source/UI/*` | waveform, piano roll, drag MIDI, izgled |
+
+Efekti (filter, chorus, delay, reverb…) dolaze u sljedećoj fazi.
