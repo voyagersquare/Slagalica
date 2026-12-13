@@ -130,9 +130,32 @@ void PianoRoll::paint (juce::Graphics& g)
         g.drawVerticalLine ((int) x, (float) headerHeight, (float) getHeight());
     }
 
-    // Header with bar numbers.
+    // Header with bar numbers and locked steps.
     g.setColour (Colours::panel.darker (0.2f));
     g.fillRect (0, 0, getWidth(), headerHeight);
+
+    for (int s = 0; s < steps; ++s)
+    {
+        if (! processor.isStepLocked (s))
+            continue;
+
+        const float x0 = beatToX (s * pattern.stepBeats);
+        const float x1 = beatToX ((s + 1) * pattern.stepBeats);
+        g.setColour (Colours::orange.withAlpha (0.10f));
+        g.fillRect (juce::Rectangle<float> (x0, (float) headerHeight, x1 - x0, (float) getHeight() - headerHeight));
+        g.setColour (Colours::orange.withAlpha (0.85f));
+        g.fillRect (juce::Rectangle<float> (x0 + 1.0f, 2.0f, juce::jmax (1.0f, x1 - x0 - 2.0f), (float) headerHeight - 4.0f));
+
+        // Small padlock when there is room.
+        if (x1 - x0 >= 10.0f)
+        {
+            const float cx = (x0 + x1) * 0.5f;
+            g.setColour (juce::Colours::black.withAlpha (0.8f));
+            g.fillRect (cx - 3.5f, 8.0f, 7.0f, 6.0f);
+            g.drawEllipse (cx - 2.5f, 4.0f, 5.0f, 6.0f, 1.2f);
+        }
+    }
+
     g.setColour (Colours::textDim);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     for (int bar = 0; bar < pattern.bars; ++bar)
@@ -186,6 +209,23 @@ void PianoRoll::mouseMove (const juce::MouseEvent& e)
 
 void PianoRoll::mouseDown (const juce::MouseEvent& e)
 {
+    // Header: click a step to lock / unlock it.
+    if (snap != nullptr && numRows() > 0 && e.x >= keyWidth && e.y < headerHeight)
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Otkljucaj sve korake");
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                                [this] (int r) { if (r == 1) processor.clearLocks(); });
+            return;
+        }
+
+        const int step = (int) std::floor (xToBeat ((float) e.x) / snap->pattern.stepBeats);
+        processor.toggleStepLock (step);
+        return;
+    }
+
     if (snap == nullptr || numRows() == 0 || e.x < keyWidth || e.y < headerHeight)
     {
         if (snap != nullptr && e.x < keyWidth && e.y >= headerHeight)
@@ -210,7 +250,16 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    // Ctrl / Cmd + click locks the step of a note (or an empty step).
+    if (e.mods.isCommandDown())
+    {
+        const double beat = hit >= 0 ? editPattern.notes[(size_t) hit].startBeat : xToBeat ((float) e.x);
+        processor.toggleStepLock ((int) std::floor (beat / editPattern.stepBeats + 1.0e-6));
+        return;
+    }
+
     dragMoved = false;
+    addedNote = false;
 
     if (hit >= 0)
     {
@@ -240,9 +289,10 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     dragNote = (int) editPattern.notes.size() - 1;
     dragOffsetBeats = xToBeat ((float) e.x) - start;
     dragMoved = true;   // a new note is not deleted on mouse up
+    addedNote = true;
 
     processor.auditionSlice (slice);
-    processor.setPattern (editPattern);
+    processor.setPattern (editPattern, false);
     editPattern = processor.getCurrent()->pattern;
 
     // setPattern sorts the notes, so find the new one again.
@@ -282,7 +332,7 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
 
         // Publish without re-sorting so the dragged index stays valid.
         Pattern copy = editPattern;
-        processor.setPattern (copy);
+        processor.setPattern (copy, false);
         snap = processor.getCurrent();
 
         for (int i = 0; i < (int) snap->pattern.notes.size(); ++i)
@@ -305,6 +355,10 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
     {
         editPattern.notes.erase (editPattern.notes.begin() + dragNote);
         processor.setPattern (editPattern);
+    }
+    else if (dragNote >= 0 && (dragMoved || addedNote))
+    {
+        processor.commitPatternToHistory();
     }
 
     dragNote = -1;

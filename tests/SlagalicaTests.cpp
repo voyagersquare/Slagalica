@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <iostream>
+#include <set>
 
 namespace
 {
@@ -169,8 +170,140 @@ int main (int argc, char** argv)
         check (allSame && p.notes.size() == 64, "repeat 100% repeats one slice on every step");
     }
 
+    std::cout << "Locks" << std::endl;
+    {
+        setParam (proc, "pitchChance", 0.0f);
+        setParam (proc, "density", 60.0f);
+        proc.randomize();
+        const auto before = proc.getCurrent()->pattern;
+
+        auto notesAtStep = [] (const Pattern& p, int step)
+        {
+            std::vector<PatternNote> result;
+            for (const auto& n : p.notes)
+                if (p.stepOf (n) == step)
+                    result.push_back (n);
+            return result;
+        };
+
+        int restStep = -1;
+        for (int st = 1; st < before.numSteps() && restStep < 0; ++st)
+            if (st != 4 && st != 9 && notesAtStep (before, st).empty())
+                restStep = st;
+
+        const std::vector<int> lockSteps { 0, 4, 9, restStep };
+        for (auto st : lockSteps)
+            if (st >= 0)
+                proc.toggleStepLock (st);
+
+        bool kept = true;
+        for (int round = 0; round < 6; ++round)
+        {
+            proc.randomize();
+            for (auto st : lockSteps)
+                if (st >= 0)
+                    kept &= notesAtStep (proc.getCurrent()->pattern, st) == notesAtStep (before, st);
+        }
+        check (restStep > 0, "found an empty step to lock as a rest");
+        check (proc.getNumLockedSteps() == 4, "4 steps locked");
+        check (kept, "locked steps (notes and the rest) survive 6 randomizes");
+        proc.clearLocks();
+        check (proc.getNumLockedSteps() == 0, "unlock all");
+    }
+
+    std::cout << "Variation" << std::endl;
+    {
+        auto stepsSame = [] (const Pattern& a, const Pattern& b)
+        {
+            int same = 0;
+            for (int st = 0; st < a.numSteps(); ++st)
+            {
+                std::vector<int> sa, sb;
+                for (auto& n : a.notes) if (a.stepOf (n) == st) sa.push_back (n.slice);
+                for (auto& n : b.notes) if (b.stepOf (n) == st) sb.push_back (n.slice);
+                same += sa == sb ? 1 : 0;
+            }
+            return same;
+        };
+
+        setParam (proc, "variation", 10.0f);
+        const auto before = proc.getCurrent()->pattern;
+        proc.variate();
+        const auto after = proc.getCurrent()->pattern;
+        const int same = stepsSame (before, after);
+        check (same >= before.numSteps() * 3 / 4 && after != before,
+               "variation 10% changes a little (" + juce::String (same) + " of " + juce::String (before.numSteps()) + " steps kept)");
+
+        setParam (proc, "variation", 100.0f);
+        proc.variate();
+        check (stepsSame (after, proc.getCurrent()->pattern) < after.numSteps() * 3 / 4, "variation 100% changes a lot");
+    }
+
+    std::cout << "History and memory" << std::endl;
+    {
+        proc.randomize();
+        const auto a = proc.getCurrent()->pattern;
+        proc.randomize();
+        const auto b = proc.getCurrent()->pattern;
+        proc.historyBack();
+        check (proc.getCurrent()->pattern == a, "undo brings back the previous pattern");
+        proc.historyForward();
+        check (proc.getCurrent()->pattern == b, "redo goes forward again");
+
+        proc.storeSlot (0);
+        proc.randomize();
+        check (proc.getCurrent()->pattern != b, "new pattern after storing");
+        proc.recallSlot (0);
+        check (proc.getCurrent()->pattern == b && proc.isSlotFilled (0), "memory A recalls the stored pattern");
+
+        // A pattern from another length restores the Bars control too.
+        setParam (proc, "bars", 0);   // 1 bar
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        check (proc.getCurrent()->pattern.bars == 1, "changing BARS makes a 1 bar pattern");
+        proc.recallSlot (0);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        check (proc.getCurrent()->pattern.bars == 4 && (int) proc.apvts.getRawParameterValue ("bars")->load() == 2,
+               "recalling a 4 bar pattern sets BARS back to 4 without re-randomizing");
+        check (proc.getCurrent()->pattern == b, "recalled pattern is unchanged");
+    }
+
+    std::cout << "Swing, humanize, ratchet" << std::endl;
+    {
+        check (std::abs (PatternTools::swingBeat (0.25, 0.25, 1.0f) - (0.25 + 0.25 / 3.0)) < 1.0e-9, "swing 100% moves the 2nd 1/16 by a third");
+        check (std::abs (PatternTools::swingBeat (0.5, 0.25, 1.0f) - 0.5) < 1.0e-9, "swing keeps the beat");
+        check (std::abs (PatternTools::swingBeat (0.25, 0.25, 0.0f) - 0.25) < 1.0e-9, "swing 0% is straight");
+
+        GeneratorSettings g;
+        g.numSlices = 8; g.bars = 2; g.density = 1.0f; g.humanize = 1.0f;
+        juce::Random r (3);
+        auto p = PatternTools::generate (g, r);
+        std::set<int> velocities;
+        for (auto& n : p.notes) velocities.insert (n.velocity);
+        check (velocities.size() > 6, "humanize gives many velocities (" + juce::String ((int) velocities.size()) + ")");
+
+        g.humanize = 0.0f; g.ratchet = 1.0f;
+        p = PatternTools::generate (g, r);
+        bool groupsOk = true;
+        for (int st = 0; st < p.numSteps(); ++st)
+        {
+            int count = 0;
+            for (auto& n : p.notes) if (p.stepOf (n) == st) { ++count; groupsOk &= n.fixedLength && n.lengthBeats < 0.25; }
+            groupsOk &= count >= 2 && count <= 4;
+        }
+        check (groupsOk, "ratchet 100% turns every step into a 2-4 hit roll");
+
+        auto straight = PatternTools::toMidiFile (p, 36, 24, 120.0, 0.0f);
+        auto swung = PatternTools::toMidiFile (p, 36, 24, 120.0, 1.0f);
+        double firstOffStraight = -1, firstOffSwung = -1;
+        for (auto* e : *straight.getTrack (0)) if (e->message.isNoteOn() && e->message.getTimeStamp() >= 240) { firstOffStraight = e->message.getTimeStamp(); break; }
+        for (auto* e : *swung.getTrack (0)) if (e->message.isNoteOn() && e->message.getTimeStamp() >= 240) { firstOffSwung = e->message.getTimeStamp(); break; }
+        check (firstOffStraight == 240 && firstOffSwung == 320, "MIDI export applies swing (240 -> 320 ticks)");
+    }
+
     std::cout << "MIDI export" << std::endl;
     {
+        setParam (proc, "pitchChance", 50.0f);
+        proc.randomize();
         auto file = proc.writeTempMidiFile();
         check (file.existsAsFile(), "temp MIDI file written: " + file.getFileName());
 
@@ -192,7 +325,10 @@ int main (int argc, char** argv)
         }
         check (noteOns == (int) proc.getCurrent()->pattern.notes.size(), "one note-on per pattern note (" + juce::String (noteOns) + ")");
         check (notesOk, "notes are C1.. (36..51)");
-        check (bends == noteOns + 1, "a pitch bend before every note, plus a reset");
+        if (proc.getCurrent()->pattern.hasPitchedNotes())
+            check (bends == noteOns + 1, "a pitch bend before every note, plus a reset");
+        else
+            check (bends == 0, "no pitch bends when no note is transposed");
     }
 
     std::cout << "Audio" << std::endl;
@@ -229,6 +365,7 @@ int main (int argc, char** argv)
         check (b->sliceStarts == a->sliceStarts, "slices restored");
         check (b->pattern.notes.size() == a->pattern.notes.size() && b->pattern.bars == a->pattern.bars, "pattern restored");
         check ((int) copy.apvts.getRawParameterValue ("pitchRange")->load() == 7, "parameters restored");
+        check (copy.isSlotFilled (0) && ! copy.isSlotFilled (1), "memory slots restored");
         loop.withFileExtension ("moved.wav").deleteFile();
     }
 

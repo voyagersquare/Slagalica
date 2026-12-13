@@ -6,6 +6,7 @@
 // The pattern editor. One row per slice, one column per grid step.
 // Click an empty cell to add a note, click a note to delete it, drag a note
 // to move it, mouse wheel over a note changes its pitch, right-click resets pitch.
+// Click a step in the header (or Ctrl+click in the grid) to lock that step.
 class PianoRoll : public juce::Component
 {
 public:
@@ -42,6 +43,7 @@ private:
     int dragNote = -1;
     double dragOffsetBeats = 0.0;
     bool dragMoved = false;
+    bool addedNote = false;
     double lastBeat = -1.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRoll)

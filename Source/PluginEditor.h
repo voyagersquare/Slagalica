@@ -7,6 +7,25 @@
 #include "UI/PianoRoll.h"
 #include "UI/DragMidiButton.h"
 
+// A button that also reacts to a right-click (used for the pattern memory slots).
+class SlotButton : public juce::TextButton
+{
+public:
+    std::function<void()> onRightClick;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) { if (onRightClick) onRightClick(); return; }
+        TextButton::mouseDown (e);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu()) return;
+        TextButton::mouseUp (e);
+    }
+};
+
 // The whole user interface, laid out at a fixed design size.
 // The editor scales it to the window size.
 class MainView : public juce::Component,
@@ -15,8 +34,8 @@ class MainView : public juce::Component,
                  private juce::Timer
 {
 public:
-    static constexpr int designWidth = 1300;
-    static constexpr int designHeight = 840;
+    static constexpr int designWidth = 1360;
+    static constexpr int designHeight = 880;
 
     explicit MainView (SlagalicaProcessor& p);
     ~MainView() override;
@@ -79,8 +98,15 @@ private:
 
     // Pattern
     Choice bars, grid;
-    Knob density, repeat, pitchChance, pitchRange, gate;
-    juce::TextButton randomizeButton;
+    Knob density, repeat, pitchChance, pitchRange, gate, swing, humanize, ratchet;
+
+    // Pattern toolbar (above the piano roll)
+    juce::TextButton randomizeButton, variateButton, undoButton, redoButton, unlockButton;
+    juce::Slider variationAmount { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    std::unique_ptr<SliderAttachment> variationAttachment;
+    juce::Label historyLabel, memoryLabel;
+    std::array<SlotButton, SlagalicaProcessor::numSlots> slotButtons;
+    void showSlotMenu (int slot);
 
     // Sampler
     Knob volume, attack, release, bendRange, rootNote;
@@ -91,7 +117,7 @@ private:
     juce::Viewport rollViewport;
     PianoRoll pianoRoll;
 
-    juce::Rectangle<int> headerArea, samplePanel, chopPanel, patternPanel, samplerPanel, rollPanel;
+    juce::Rectangle<int> headerArea, samplePanel, chopPanel, patternPanel, samplerPanel, rollPanel, toolbarArea;
     std::unique_ptr<juce::FileChooser> chooser;
     bool playingSample = false;
     bool focusGrabbed = false;

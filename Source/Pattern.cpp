@@ -32,7 +32,8 @@ int barsFromIndex (int index)
     return bars[juce::jlimit (0, 4, index)];
 }
 
-Pattern generate (const GeneratorSettings& s, juce::Random& random)
+Pattern generate (const GeneratorSettings& s, juce::Random& random,
+                  const Pattern* base, float mutate, const std::vector<char>& lockedSteps)
 {
     Pattern p;
     p.bars = juce::jmax (1, s.bars);
@@ -42,44 +43,129 @@ Pattern generate (const GeneratorSettings& s, juce::Random& random)
         return p;
 
     const int steps = p.numSteps();
+    const double length = p.lengthBeats();
+    const bool useBase = base != nullptr && base->bars == p.bars && std::abs (base->stepBeats - p.stepBeats) < 1.0e-9;
 
-    std::vector<int> onsets;
-    for (int step = 0; step < steps; ++step)
-        if (step == 0 || random.nextFloat() < s.density)
-            onsets.push_back (step);
+    std::vector<std::vector<PatternNote>> baseByStep ((size_t) steps);
+    if (useBase)
+        for (const auto& n : base->notes)
+        {
+            const int st = p.stepOf (n);
+            if (st >= 0 && st < steps)
+                baseByStep[(size_t) st].push_back (n);
+        }
 
+    std::vector<char> keepLength;   // parallel to p.notes
     int previousSlice = -1;
 
-    for (size_t i = 0; i < onsets.size(); ++i)
+    for (int st = 0; st < steps; ++st)
     {
-        PatternNote n;
+        const bool locked = st < (int) lockedSteps.size() && lockedSteps[(size_t) st] != 0;
+        const bool keep = useBase && (locked || random.nextFloat() >= mutate);
 
-        if (previousSlice >= 0 && random.nextFloat() < s.repeat)
-            n.slice = previousSlice;
-        else
-            n.slice = random.nextInt (s.numSlices);
+        if (keep)
+        {
+            for (auto n : baseByStep[(size_t) st])
+            {
+                n.slice = n.slice % s.numSlices;
+                p.notes.push_back (n);
+                keepLength.push_back (locked || n.fixedLength ? 1 : 0);
+                previousSlice = n.slice;
+            }
+            continue;
+        }
 
-        const int nextStep = (i + 1 < onsets.size()) ? onsets[i + 1] : steps;
-        const double gap = (nextStep - onsets[i]) * s.stepBeats;
+        if (st != 0 && random.nextFloat() >= s.density)
+            continue;   // a rest
 
-        n.startBeat = onsets[i] * s.stepBeats;
-        n.lengthBeats = juce::jmax (s.stepBeats * 0.25, gap * (double) juce::jlimit (0.1f, 1.0f, s.gate));
-
+        const int slice = (previousSlice >= 0 && random.nextFloat() < s.repeat) ? previousSlice
+                                                                                 : random.nextInt (s.numSlices);
+        int pitch = 0;
         if (s.pitchRange > 0 && random.nextFloat() < s.pitchChance)
         {
             const int amount = random.nextInt (s.pitchRange) + 1;
-            n.pitch = random.nextBool() ? amount : -amount;
+            pitch = random.nextBool() ? amount : -amount;
         }
 
-        // A light accent on quarter notes makes the result groove a little more.
-        const double beatPos = std::fmod (n.startBeat, 1.0);
-        n.velocity = (beatPos < 1.0e-6) ? 110 : 96;
+        // A light accent on quarter notes, plus optional random variation.
+        const double startBeat = st * p.stepBeats;
+        const bool onQuarter = std::abs (startBeat - std::round (startBeat)) < 1.0e-6;
+        int velocity = onQuarter ? 110 : 96;
+        velocity += juce::roundToInt ((random.nextFloat() * 2.0f - 1.0f) * s.humanize * 40.0f);
+        velocity = juce::jlimit (1, 127, velocity);
 
-        p.notes.push_back (n);
-        previousSlice = n.slice;
+        if (s.ratchet > 0.0f && random.nextFloat() < s.ratchet)
+        {
+            const int hits = 2 + random.nextInt (3);
+            const double sub = p.stepBeats / hits;
+
+            for (int k = 0; k < hits; ++k)
+            {
+                PatternNote n;
+                n.slice = slice;
+                n.pitch = pitch;
+                n.startBeat = startBeat + k * sub;
+                n.lengthBeats = sub * 0.9;
+                n.velocity = juce::jlimit (1, 127, velocity - k * 10);
+                n.fixedLength = true;
+                p.notes.push_back (n);
+                keepLength.push_back (1);
+            }
+        }
+        else
+        {
+            PatternNote n;
+            n.slice = slice;
+            n.pitch = pitch;
+            n.startBeat = startBeat;
+            n.velocity = velocity;
+            p.notes.push_back (n);
+            keepLength.push_back (0);
+        }
+
+        previousSlice = slice;
     }
 
+    // Notes are already in time order. Free notes last until the next note (times gate).
+    const float gate = juce::jlimit (0.1f, 1.0f, s.gate);
+    for (size_t i = 0; i < p.notes.size(); ++i)
+    {
+        auto& n = p.notes[i];
+
+        if (keepLength[i] != 0)
+        {
+            n.lengthBeats = juce::jlimit (1.0 / 64.0, juce::jmax (1.0 / 64.0, length - n.startBeat), n.lengthBeats);
+            continue;
+        }
+
+        double next = length;
+        for (size_t j = i + 1; j < p.notes.size(); ++j)
+            if (p.notes[j].startBeat > n.startBeat + 1.0e-9)
+            {
+                next = p.notes[j].startBeat;
+                break;
+            }
+
+        n.lengthBeats = juce::jmax (p.stepBeats * 0.25, (next - n.startBeat) * (double) gate);
+    }
+
+    p.sortNotes();
     return p;
+}
+
+double swingBeat (double beat, double stepBeats, float swing)
+{
+    if (swing <= 0.0f || stepBeats <= 0.0)
+        return beat;
+
+    const double offset = juce::jlimit (0.0f, 1.0f, swing) * stepBeats / 3.0;
+    const double pair = 2.0 * stepBeats;
+    const double k = std::floor (beat / pair + 1.0e-9);
+    const double local = beat - k * pair;
+
+    const double warped = local <= stepBeats ? local * (stepBeats + offset) / stepBeats
+                                             : (stepBeats + offset) + (local - stepBeats) * (stepBeats - offset) / stepBeats;
+    return k * pair + warped;
 }
 
 int pitchToBend (int semitones, int bendRange)
@@ -91,7 +177,7 @@ int pitchToBend (int semitones, int bendRange)
     return juce::jlimit (0, 16383, 8192 + juce::roundToInt (norm * (norm >= 0 ? 8191.0 : 8192.0)));
 }
 
-juce::MidiFile toMidiFile (const Pattern& pattern, int rootNote, int bendRange, double bpm)
+juce::MidiFile toMidiFile (const Pattern& pattern, int rootNote, int bendRange, double bpm, float swing)
 {
     static constexpr int ppq = 960;
     auto toTicks = [] (double beats) { return (double) juce::roundToInt (beats * ppq); };
@@ -116,8 +202,9 @@ juce::MidiFile toMidiFile (const Pattern& pattern, int rootNote, int bendRange, 
         if (noteNumber < 0 || noteNumber > 127)
             continue;
 
-        const double on  = toTicks (n.startBeat);
-        const double off = juce::jmin (endTicks, juce::jmax (on + 1.0, toTicks (n.startBeat + n.lengthBeats)));
+        const double on  = toTicks (swingBeat (n.startBeat, pattern.stepBeats, swing));
+        const double end = swingBeat (juce::jmin (pattern.lengthBeats(), n.startBeat + n.lengthBeats), pattern.stepBeats, swing);
+        const double off = juce::jmin (endTicks, juce::jmax (on + 1.0, toTicks (end)));
 
         if (usesBend)
             seq.addEvent (juce::MidiMessage::pitchWheel (1, pitchToBend (n.pitch, bendRange)), on);
@@ -138,9 +225,9 @@ juce::MidiFile toMidiFile (const Pattern& pattern, int rootNote, int bendRange, 
     return file;
 }
 
-bool writeMidiFile (const Pattern& pattern, int rootNote, int bendRange, double bpm, const juce::File& file)
+bool writeMidiFile (const Pattern& pattern, int rootNote, int bendRange, double bpm, float swing, const juce::File& file)
 {
-    auto midi = toMidiFile (pattern, rootNote, bendRange, bpm);
+    auto midi = toMidiFile (pattern, rootNote, bendRange, bpm, swing);
 
     file.deleteFile();
     juce::FileOutputStream out (file);
@@ -166,6 +253,8 @@ juce::ValueTree toValueTree (const Pattern& pattern)
         note.setProperty ("length", n.lengthBeats, nullptr);
         note.setProperty ("pitch", n.pitch, nullptr);
         note.setProperty ("velocity", n.velocity, nullptr);
+        if (n.fixedLength)
+            note.setProperty ("fixed", true, nullptr);
         tree.appendChild (note, nullptr);
     }
 
@@ -192,6 +281,7 @@ Pattern fromValueTree (const juce::ValueTree& tree)
         n.lengthBeats = juce::jmax (1.0 / 64.0, (double) child.getProperty ("length", 0.25));
         n.pitch = (int) child.getProperty ("pitch", 0);
         n.velocity = juce::jlimit (1, 127, (int) child.getProperty ("velocity", 100));
+        n.fixedLength = (bool) child.getProperty ("fixed", false);
         p.notes.push_back (n);
     }
 

@@ -90,7 +90,8 @@ if(SLAGALICA_BUILD_TESTS)
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_USE_MP3AUDIOFORMAT=1
-        JUCE_STANDALONE_APPLICATION=1)
+        JUCE_STANDALONE_APPLICATION=1
+        JUCE_MODAL_LOOPS_PERMITTED=1)
 
     target_link_libraries(SlagalicaTests PRIVATE
         juce::juce_audio_utils

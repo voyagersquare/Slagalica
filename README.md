@@ -20,8 +20,17 @@ prebacuje u DAW kao MIDI.
    - `REPEAT` – šansa da nota ponovi prethodni slice
    - `PITCH %` i `RANGE` – šansa i raspon (± polutonova) promjene pitcha
    - `GATE` – duljina nota
-4. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
-5. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
+   - `SWING` – pomiče svaki drugi korak mreže kasnije (100 % = triola), primjenjuje se na preview i MIDI izvoz
+   - `HUMAN` – nasumična jačina (velocity) nota
+   - `RATCHET` – šansa da nota postane brzi roll od 2–4 udarca
+4. **VARIATION** (ili tipka `V`) – mijenja samo dio postojećeg patterna; koliki dio određuje `AMOUNT`.
+   - **Zaključavanje:** klik na traku s brojevima taktova iznad piano rolla (ili Ctrl+klik u mreži)
+     zaključava korak. Zaključani korak zadržava notu ili pauzu kod RANDOMIZE i VARIATION. `UNLOCK` otključava sve.
+   - **Povijest:** `<` i `>` (ili Ctrl+Z / Ctrl+Y) vraćaju prethodne patterne – pamti se zadnjih 50.
+   - **MEMORY A–H:** klik na prazno mjesto spremi trenutni pattern, klik na puno mjesto ga učita.
+     Shift+klik prepisuje, desni klik otvara izbornik. Memorija se sprema u projekt.
+5. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
+6. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
 
 Pattern se može i ručno urediti u piano rollu: klik na prazno polje doda notu, klik na notu je obriše,
 povlačenje pomiče notu, kotačić miša mijenja pitch note, a desni klik vraća pitch na 0.

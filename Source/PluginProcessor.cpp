@@ -40,6 +40,10 @@ SlagalicaProcessor::SlagalicaProcessor()
     pPitchChance = apvts.getRawParameterValue ("pitchChance");
     pPitchRange  = apvts.getRawParameterValue ("pitchRange");
     pGate        = apvts.getRawParameterValue ("gate");
+    pSwing       = apvts.getRawParameterValue ("swing");
+    pHumanize    = apvts.getRawParameterValue ("humanize");
+    pRatchet     = apvts.getRawParameterValue ("ratchet");
+    pVariation   = apvts.getRawParameterValue ("variation");
     pVolume      = apvts.getRawParameterValue ("volume");
     pAttack      = apvts.getRawParameterValue ("attack");
     pRelease     = apvts.getRawParameterValue ("release");
@@ -85,6 +89,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLa
                                                      AudioParameterIntAttributes().withLabel ("st")));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "gate", 1 }, "Gate",
                                                        NormalisableRange<float> (10.0f, 100.0f, 1.0f), 100.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "swing", 1 }, "Swing",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "humanize", 1 }, "Humanize",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "ratchet", 1 }, "Ratchet",
+                                                       NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "variation", 1 }, "Variation",
+                                                       NormalisableRange<float> (1.0f, 100.0f, 1.0f), 25.0f, percent));
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volume",
                                                        NormalisableRange<float> (-48.0f, 6.0f, 0.1f), 0.0f, db));
@@ -231,6 +243,8 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             previewBeat = std::fmod (std::fmod (hostPpq, length) + length, length);
 
         const double beatsPerSample = bpm / 60.0 / currentSampleRate;
+        const float swing = pSwing->load() / 100.0f;
+        const double step = snap.pattern.stepBeats;
         const double b0 = previewBeat;
         const double b1 = b0 + numSamples * beatsPerSample;
 
@@ -251,11 +265,11 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                     previewEvents[(size_t) numPreviewEvents++] = { offset, isOn, note, n.pitch, n.velocity };
                 };
 
-                double end = juce::jmin (length, n.startBeat + n.lengthBeats);
+                double end = PatternTools::swingBeat (juce::jmin (length, n.startBeat + n.lengthBeats), step, swing);
                 if (end >= length)
                     end -= length;
 
-                addEvent (n.startBeat, true);
+                addEvent (PatternTools::swingBeat (n.startBeat, step, swing), true);
                 addEvent (end, false);
             }
         };
@@ -394,6 +408,7 @@ void SlagalicaProcessor::timerCallback()
     {
         lastBarsIndex = barsIndex;
         lastGridIndex = gridIndex;
+        std::fill (lockedSteps.begin(), lockedSteps.end(), 0);   // old locks do not fit the new grid
         if (current->numSlices() > 0)
             randomize();
     }
@@ -479,12 +494,10 @@ void SlagalicaProcessor::rechop()
     sendChangeMessage();
 }
 
-void SlagalicaProcessor::randomize()
+GeneratorSettings SlagalicaProcessor::currentGeneratorSettings() const
 {
-    auto s = std::make_shared<Snapshot> (*current);
-
     GeneratorSettings g;
-    g.numSlices = s->numSlices();
+    g.numSlices = current->numSlices();
     g.bars = PatternTools::barsFromIndex ((int) pBars->load());
     g.stepBeats = PatternTools::gridStepBeats ((int) pGrid->load());
     g.density = pDensity->load() / 100.0f;
@@ -492,22 +505,173 @@ void SlagalicaProcessor::randomize()
     g.pitchChance = pPitchChance->load() / 100.0f;
     g.pitchRange = juce::jmin ((int) pPitchRange->load(), getBendRange());
     g.gate = pGate->load() / 100.0f;
-
-    s->pattern = PatternTools::generate (g, random);
-    lastBarsIndex = (int) pBars->load();
-    lastGridIndex = (int) pGrid->load();
-
-    publish (s);
-    sendChangeMessage();
+    g.humanize = pHumanize->load() / 100.0f;
+    g.ratchet = pRatchet->load() / 100.0f;
+    return g;
 }
 
-void SlagalicaProcessor::setPattern (const Pattern& newPattern)
+void SlagalicaProcessor::makePattern (float mutate)
+{
+    const auto settings = currentGeneratorSettings();
+
+    Pattern probe;
+    probe.bars = settings.bars;
+    probe.stepBeats = settings.stepBeats;
+    resizeLocks (probe.numSteps());
+
+    auto pattern = PatternTools::generate (settings, random, &current->pattern, mutate, lockedSteps);
+    lastBarsIndex = (int) pBars->load();
+    lastGridIndex = (int) pGrid->load();
+    applyPattern (pattern, true);
+}
+
+void SlagalicaProcessor::randomize()   { makePattern (1.0f); }
+void SlagalicaProcessor::variate()     { makePattern (pVariation->load() / 100.0f); }
+
+void SlagalicaProcessor::setPattern (const Pattern& newPattern, bool addToHistory)
 {
     auto s = std::make_shared<Snapshot> (*current);
     s->pattern = newPattern;
     s->pattern.sortNotes();
     publish (s);
+
+    if (addToHistory)
+        pushHistory (s->pattern);
+
     sendChangeMessage();
+}
+
+void SlagalicaProcessor::commitPatternToHistory()
+{
+    pushHistory (current->pattern);
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::resizeLocks (int numSteps)
+{
+    if ((int) lockedSteps.size() != numSteps)
+        lockedSteps.assign ((size_t) juce::jmax (0, numSteps), 0);
+}
+
+void SlagalicaProcessor::applyPattern (const Pattern& pattern, bool addToHistory)
+{
+    // Make the Bars / Grid controls match the pattern, without making a new one.
+    int barsIndex = 0;
+    for (int i = 0; i < PatternTools::barNames().size(); ++i)
+        if (PatternTools::barsFromIndex (i) == pattern.bars)
+            barsIndex = i;
+
+    int gridIndex = -1;
+    for (int i = 0; i < PatternTools::gridNames().size(); ++i)
+        if (std::abs (PatternTools::gridStepBeats (i) - pattern.stepBeats) < 1.0e-9)
+            gridIndex = i;
+
+    if (barsIndex != (int) pBars->load())
+        if (auto* p = apvts.getParameter ("bars"))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) barsIndex));
+
+    if (gridIndex >= 0 && gridIndex != (int) pGrid->load())
+        if (auto* p = apvts.getParameter ("grid"))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) gridIndex));
+
+    lastBarsIndex = (int) pBars->load();
+    lastGridIndex = (int) pGrid->load();
+    resizeLocks (pattern.numSteps());
+
+    auto s = std::make_shared<Snapshot> (*current);
+    s->pattern = pattern;
+    s->pattern.sortNotes();
+    remapPatternSlices (*s);
+    publish (s);
+
+    if (addToHistory)
+        pushHistory (s->pattern);
+
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::pushHistory (const Pattern& pattern)
+{
+    if (historyIndex >= 0 && historyIndex < (int) history.size() && history[(size_t) historyIndex] == pattern)
+        return;
+
+    history.resize ((size_t) (historyIndex + 1));
+    history.push_back (pattern);
+
+    constexpr size_t maxHistory = 50;
+    if (history.size() > maxHistory)
+        history.erase (history.begin(), history.begin() + (ptrdiff_t) (history.size() - maxHistory));
+
+    historyIndex = (int) history.size() - 1;
+}
+
+void SlagalicaProcessor::historyBack()
+{
+    if (canGoBack())
+        applyPattern (history[(size_t) --historyIndex], false);
+}
+
+void SlagalicaProcessor::historyForward()
+{
+    if (canGoForward())
+        applyPattern (history[(size_t) ++historyIndex], false);
+}
+
+void SlagalicaProcessor::storeSlot (int slot)
+{
+    if (slot < 0 || slot >= numSlots || current->pattern.notes.empty())
+        return;
+
+    slots[(size_t) slot] = current->pattern;
+    slotFilled[(size_t) slot] = true;
+    sendChangeMessage();
+}
+
+void SlagalicaProcessor::recallSlot (int slot)
+{
+    if (slot >= 0 && slot < numSlots && slotFilled[(size_t) slot] && current->numSlices() > 0)
+        applyPattern (slots[(size_t) slot], true);
+}
+
+void SlagalicaProcessor::clearSlot (int slot)
+{
+    if (slot < 0 || slot >= numSlots)
+        return;
+
+    slotFilled[(size_t) slot] = false;
+    slots[(size_t) slot] = {};
+    sendChangeMessage();
+}
+
+bool SlagalicaProcessor::isSlotFilled (int slot) const
+{
+    return slot >= 0 && slot < numSlots && slotFilled[(size_t) slot];
+}
+
+void SlagalicaProcessor::toggleStepLock (int step)
+{
+    resizeLocks (current->pattern.numSteps());
+    if (step >= 0 && step < (int) lockedSteps.size())
+    {
+        lockedSteps[(size_t) step] = lockedSteps[(size_t) step] != 0 ? 0 : 1;
+        sendChangeMessage();
+    }
+}
+
+void SlagalicaProcessor::clearLocks()
+{
+    std::fill (lockedSteps.begin(), lockedSteps.end(), 0);
+    sendChangeMessage();
+}
+
+bool SlagalicaProcessor::isStepLocked (int step) const
+{
+    return step >= 0 && step < (int) lockedSteps.size() && lockedSteps[(size_t) step] != 0;
+}
+
+int SlagalicaProcessor::getNumLockedSteps() const
+{
+    return (int) std::count (lockedSteps.begin(), lockedSteps.end(), (char) 1);
 }
 
 //==============================================================================
@@ -668,6 +832,9 @@ bool SlagalicaProcessor::loadFile (const juce::File& file, juce::String& error)
     s->sliceStarts.clear();
     s->pattern = {};
     lazyMarkers.clear();
+    lockedSteps.clear();
+    history.clear();
+    historyIndex = -1;
     publish (s);
 
     rechop();   // chops the new sample and makes a first pattern
@@ -716,6 +883,22 @@ void SlagalicaProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("slices", joinInts (current->sliceStarts), nullptr);
     state.setProperty ("lazy", joinInts (lazyMarkers), nullptr);
     state.appendChild (PatternTools::toValueTree (current->pattern), nullptr);
+
+    juce::String locks;
+    for (auto l : lockedSteps)
+        locks << (l != 0 ? "1" : "0");
+    state.setProperty ("locks", locks, nullptr);
+
+    juce::ValueTree slotTree ("SLOTS");
+    for (int i = 0; i < numSlots; ++i)
+    {
+        if (! slotFilled[(size_t) i])
+            continue;
+        auto t = PatternTools::toValueTree (slots[(size_t) i]);
+        t.setProperty ("slot", i, nullptr);
+        slotTree.appendChild (t, nullptr);
+    }
+    state.appendChild (slotTree, nullptr);
 
     juce::MemoryOutputStream out (destData, false);
     state.writeToStream (out);
@@ -766,6 +949,27 @@ void SlagalicaProcessor::setStateInformation (const void* data, int sizeInBytes)
         remapPatternSlices (*s);
     }
 
+    lockedSteps.clear();
+    for (auto c : state.getProperty ("locks").toString())
+        lockedSteps.push_back (c == '1' ? 1 : 0);
+    resizeLocks (s->pattern.numSteps());
+
+    slotFilled.fill (false);
+    for (const auto& t : state.getChildWithName ("SLOTS"))
+    {
+        const int i = (int) t.getProperty ("slot", -1);
+        if (i >= 0 && i < numSlots)
+        {
+            slots[(size_t) i] = PatternTools::fromValueTree (t);
+            slotFilled[(size_t) i] = true;
+        }
+    }
+
+    history.clear();
+    historyIndex = -1;
+    if (! s->pattern.notes.empty())
+        pushHistory (s->pattern);
+
     publish (s);
     rememberChopSettings();
     sendChangeMessage();
@@ -774,7 +978,8 @@ void SlagalicaProcessor::setStateInformation (const void* data, int sizeInBytes)
 //==============================================================================
 bool SlagalicaProcessor::exportMidi (const juce::File& file) const
 {
-    return PatternTools::writeMidiFile (current->pattern, getRootNote(), getBendRange(), hostBpm.load(), file);
+    return PatternTools::writeMidiFile (current->pattern, getRootNote(), getBendRange(), hostBpm.load(),
+                                        pSwing->load() / 100.0f, file);
 }
 
 juce::File SlagalicaProcessor::writeTempMidiFile() const

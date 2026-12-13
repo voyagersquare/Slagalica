@@ -52,7 +52,30 @@ public:
 
     void rechop();
     void randomize();
-    void setPattern (const Pattern& newPattern);
+    void variate();
+    void setPattern (const Pattern& newPattern, bool addToHistory = true);
+    void commitPatternToHistory();
+
+    // Pattern history (undo / redo).
+    void historyBack();
+    void historyForward();
+    bool canGoBack() const     { return historyIndex > 0; }
+    bool canGoForward() const  { return historyIndex + 1 < (int) history.size(); }
+    int getHistoryIndex() const { return historyIndex; }
+    int getHistorySize() const  { return (int) history.size(); }
+
+    // Pattern memory slots A-H.
+    static constexpr int numSlots = 8;
+    void storeSlot (int slot);
+    void recallSlot (int slot);
+    void clearSlot (int slot);
+    bool isSlotFilled (int slot) const;
+
+    // Locked steps keep their content (a note or a rest) when randomizing.
+    void toggleStepLock (int step);
+    void clearLocks();
+    bool isStepLocked (int step) const;
+    int getNumLockedSteps() const;
 
     void addMarker (int samplePosition);
     void moveMarker (int index, int samplePosition);
@@ -91,6 +114,11 @@ private:
     void setSliceStartsFromEdit (std::vector<int> starts);
     void rememberChopSettings();
     int minMarkerGap() const;
+    GeneratorSettings currentGeneratorSettings() const;
+    void makePattern (float mutate);
+    void applyPattern (const Pattern& pattern, bool addToHistory);
+    void pushHistory (const Pattern& pattern);
+    void resizeLocks (int numSteps);
 
     std::shared_ptr<SampleData> readSample (juce::AudioFormatReader& reader, const juce::String& path) const;
     static juce::MemoryBlock encodeFlac (const SampleData& sample);
@@ -102,6 +130,11 @@ private:
     // Message thread model.
     std::shared_ptr<const Snapshot> current;
     std::vector<int> lazyMarkers;
+    std::vector<char> lockedSteps;
+    std::vector<Pattern> history;
+    int historyIndex = -1;
+    std::array<Pattern, numSlots> slots;
+    std::array<bool, numSlots> slotFilled {};
 
     // Hand-over to the audio thread.
     juce::SpinLock snapshotLock;
@@ -145,6 +178,10 @@ private:
     std::atomic<float>* pPitchChance = nullptr;
     std::atomic<float>* pPitchRange = nullptr;
     std::atomic<float>* pGate = nullptr;
+    std::atomic<float>* pSwing = nullptr;
+    std::atomic<float>* pHumanize = nullptr;
+    std::atomic<float>* pRatchet = nullptr;
+    std::atomic<float>* pVariation = nullptr;
     std::atomic<float>* pVolume = nullptr;
     std::atomic<float>* pAttack = nullptr;
     std::atomic<float>* pRelease = nullptr;

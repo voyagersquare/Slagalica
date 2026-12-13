@@ -50,10 +50,62 @@ MainView::MainView (SlagalicaProcessor& p)
     setupKnob (pitchChance, "pitchChance", "PITCH %", "Sansa da nota dobije promjenu pitcha");
     setupKnob (pitchRange, "pitchRange", "RANGE", "Najveca promjena pitcha u polutonovima (+/-)");
     setupKnob (gate, "gate", "GATE", "Duljina nota u odnosu na razmak do sljedece note");
+    setupKnob (swing, "swing", "SWING", "Pomice svaki drugi korak mreze kasnije (100% = triola)");
+    setupKnob (humanize, "humanize", "HUMAN", "Nasumicna jacina (velocity) novih nota");
+    setupKnob (ratchet, "ratchet", "RATCHET", "Sansa da nota postane brzi roll od 2-4 udarca");
 
-    setupButton (randomizeButton, "RANDOMIZE", "Slozi novi nasumicni pattern (R)");
+    // Pattern toolbar
+    setupButton (randomizeButton, "RANDOMIZE", "Slozi novi nasumicni pattern (R). Zakljucani koraci ostaju.");
     randomizeButton.setColour (juce::TextButton::buttonColourId, Colours::tab);
     randomizeButton.onClick = [this] { processor.randomize(); };
+
+    setupButton (variateButton, "VARIATION", "Promijeni samo dio patterna (V). Koliko - odredjuje AMOUNT.");
+    variateButton.setColour (juce::TextButton::buttonColourId, Colours::accentDark);
+    variateButton.onClick = [this] { processor.variate(); };
+
+    variationAmount.setTooltip ("Koliki dio patterna VARIATION mijenja");
+    variationAmount.setColour (juce::Slider::trackColourId, Colours::accentDark);
+    variationAmount.setColour (juce::Slider::backgroundColourId, Colours::display);
+    variationAmount.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 100, 24);
+    addAndMakeVisible (variationAmount);
+    variationAttachment = std::make_unique<SliderAttachment> (processor.apvts, "variation", variationAmount);
+    variationAmount.textFromValueFunction = [] (double v) { return "AMOUNT " + juce::String (juce::roundToInt (v)) + " %"; };
+    variationAmount.valueFromTextFunction = [] (const juce::String& t) { return t.retainCharacters ("0123456789.").getDoubleValue(); };
+    variationAmount.updateText();
+
+    setupButton (undoButton, "<", "Prethodni pattern (Ctrl+Z)");
+    undoButton.onClick = [this] { processor.historyBack(); };
+    setupButton (redoButton, ">", "Sljedeci pattern (Ctrl+Y)");
+    redoButton.onClick = [this] { processor.historyForward(); };
+
+    historyLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    historyLabel.setJustificationType (juce::Justification::centred);
+    historyLabel.setColour (juce::Label::textColourId, Colours::text);
+    addAndMakeVisible (historyLabel);
+
+    memoryLabel.setText ("MEMORY", juce::dontSendNotification);
+    memoryLabel.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+    memoryLabel.setJustificationType (juce::Justification::centredRight);
+    memoryLabel.setColour (juce::Label::textColourId, Colours::textDim);
+    addAndMakeVisible (memoryLabel);
+
+    for (int i = 0; i < SlagalicaProcessor::numSlots; ++i)
+    {
+        auto& b = slotButtons[(size_t) i];
+        setupButton (b, juce::String::charToString ((juce::juce_wchar) ('A' + i)),
+                     "Klik: spremi pattern u prazno mjesto / ucitaj spremljeni. Shift+klik: prepisi. Desni klik: izbornik.");
+        b.onClick = [this, i]
+        {
+            if (! processor.isSlotFilled (i) || juce::ModifierKeys::currentModifiers.isShiftDown())
+                processor.storeSlot (i);
+            else
+                processor.recallSlot (i);
+        };
+        b.onRightClick = [this, i] { showSlotMenu (i); };
+    }
+
+    setupButton (unlockButton, "UNLOCK", "Otkljucaj sve korake. Korak zakljucas klikom na traku s brojevima taktova.");
+    unlockButton.onClick = [this] { processor.clearLocks(); };
 
     // Sampler
     setupKnob (volume, "volume", "VOLUME", "Glasnoca");
@@ -87,7 +139,7 @@ MainView::~MainView()
 
 void MainView::setupKnob (Knob& k, const juce::String& paramId, const juce::String& text, const juce::String& tooltip)
 {
-    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 16);
     k.slider.setTooltip (tooltip);
     k.slider.setMouseDragSensitivity (180);
     k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -170,7 +222,7 @@ void MainView::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (11.0f));
     g.drawText ("klik = sviraj slice   dvoklik = novi marker   povuci marker = pomakni   desni klik = obrisi",
                 samplePanel.withHeight (20).withTrimmedLeft (90).withTrimmedRight (12), juce::Justification::centredRight);
-    g.drawText ("klik = dodaj / obrisi notu   povuci = pomakni   kotacic = pitch   desni klik = pitch 0",
+    g.drawText ("klik = dodaj / obrisi notu   povuci = pomakni   kotacic = pitch   desni klik = pitch 0   klik na brojeve taktova = zakljucaj korak",
                 rollPanel.withHeight (20).withTrimmedLeft (110).withTrimmedRight (12), juce::Justification::centredRight);
 }
 
@@ -197,28 +249,28 @@ void MainView::resized()
     }
 
     area.removeFromTop (8);
-    samplePanel = area.removeFromTop (230);
+    samplePanel = area.removeFromTop (210);
     waveform.setBounds (samplePanel.reduced (10).withTrimmedTop (14));
 
     area.removeFromTop (8);
     auto controls = area.removeFromTop (164);
-    chopPanel = controls.removeFromLeft (330);
+    chopPanel = controls.removeFromLeft (310);
     controls.removeFromLeft (8);
-    samplerPanel = controls.removeFromRight (400);
+    samplerPanel = controls.removeFromRight (370);
     controls.removeFromRight (8);
     patternPanel = controls;
 
     {
         auto inner = chopPanel.reduced (12).withTrimmedTop (16);
-        auto col1 = inner.removeFromLeft (110);
+        auto col1 = inner.removeFromLeft (104);
         placeChoice (chopMode, col1.removeFromTop (52));
         col1.removeFromTop (8);
         placeChoice (slices, col1.removeFromTop (52));
 
-        inner.removeFromLeft (8);
-        placeKnob (sensitivity, inner.removeFromLeft (80).withSizeKeepingCentre (80, 96));
+        inner.removeFromLeft (6);
+        placeKnob (sensitivity, inner.removeFromLeft (76).withSizeKeepingCentre (76, 96));
 
-        inner.removeFromLeft (12);
+        inner.removeFromLeft (10);
         const int bh = 30, gap = (inner.getHeight() - 3 * bh) / 2;
         playSampleButton.setBounds (inner.removeFromTop (bh));
         inner.removeFromTop (gap);
@@ -229,23 +281,20 @@ void MainView::resized()
 
     {
         auto inner = patternPanel.reduced (12).withTrimmedTop (16);
-        auto col1 = inner.removeFromLeft (80);
+        auto col1 = inner.removeFromLeft (76);
         placeChoice (bars, col1.removeFromTop (52));
         col1.removeFromTop (8);
         placeChoice (grid, col1.removeFromTop (52));
 
         inner.removeFromLeft (6);
-        randomizeButton.setBounds (inner.removeFromRight (118).reduced (0, 12));
-        inner.removeFromRight (6);
-
-        const int w = inner.getWidth() / 5;
-        for (auto* k : { &density, &repeat, &pitchChance, &pitchRange, &gate })
+        const int w = inner.getWidth() / 8;
+        for (auto* k : { &density, &repeat, &pitchChance, &pitchRange, &gate, &swing, &humanize, &ratchet })
             placeKnob (*k, inner.removeFromLeft (w).withSizeKeepingCentre (w, 96));
     }
 
     {
         auto inner = samplerPanel.reduced (12).withTrimmedTop (16);
-        auto toggles = inner.removeFromRight (78);
+        auto toggles = inner.removeFromRight (74);
         const int gap = (toggles.getHeight() - 60) / 3;
         toggles.removeFromTop (gap);
         monoButton.setBounds (toggles.removeFromTop (30));
@@ -260,7 +309,34 @@ void MainView::resized()
 
     area.removeFromTop (8);
     rollPanel = area;
-    rollViewport.setBounds (rollPanel.reduced (10).withTrimmedTop (14));
+    auto rollInner = rollPanel.reduced (10).withTrimmedTop (14);
+
+    toolbarArea = rollInner.removeFromTop (34);
+    {
+        auto t = toolbarArea;
+        randomizeButton.setBounds (t.removeFromLeft (150));
+        t.removeFromLeft (8);
+        variateButton.setBounds (t.removeFromLeft (120));
+        t.removeFromLeft (6);
+        variationAmount.setBounds (t.removeFromLeft (130).reduced (0, 4));
+
+        t.removeFromLeft (30);
+        undoButton.setBounds (t.removeFromLeft (34));
+        historyLabel.setBounds (t.removeFromLeft (70));
+        redoButton.setBounds (t.removeFromLeft (34));
+
+        unlockButton.setBounds (t.removeFromRight (100));
+        t.removeFromRight (24);
+        for (int i = SlagalicaProcessor::numSlots - 1; i >= 0; --i)
+        {
+            slotButtons[(size_t) i].setBounds (t.removeFromRight (34));
+            t.removeFromRight (4);
+        }
+        memoryLabel.setBounds (t.removeFromRight (70));
+    }
+
+    rollInner.removeFromTop (6);
+    rollViewport.setBounds (rollInner);
 
     const int contentHeight = pianoRoll.getIdealHeight (rollViewport.getHeight());
     const int scrollbar = contentHeight > rollViewport.getHeight() ? rollViewport.getScrollBarThickness() : 0;
@@ -298,6 +374,23 @@ void MainView::refreshAll()
     slices.box.setEnabled (mode == SlagalicaProcessor::chopEqual);
     sensitivity.slider.setEnabled (mode == SlagalicaProcessor::chopTransient);
     previewButton.setToggleState (processor.isPreviewing(), juce::dontSendNotification);
+
+    const bool hasSlices = snap->numSlices() > 0;
+    randomizeButton.setEnabled (hasSlices);
+    variateButton.setEnabled (hasSlices && ! snap->pattern.notes.empty());
+    undoButton.setEnabled (processor.canGoBack());
+    redoButton.setEnabled (processor.canGoForward());
+    historyLabel.setText (processor.getHistorySize() > 0
+                              ? juce::String (processor.getHistoryIndex() + 1) + " / " + juce::String (processor.getHistorySize())
+                              : juce::String ("-"),
+                          juce::dontSendNotification);
+
+    for (int i = 0; i < SlagalicaProcessor::numSlots; ++i)
+        slotButtons[(size_t) i].setToggleState (processor.isSlotFilled (i), juce::dontSendNotification);
+
+    const int locks = processor.getNumLockedSteps();
+    unlockButton.setButtonText (locks > 0 ? "UNLOCK (" + juce::String (locks) + ")" : "UNLOCK");
+    unlockButton.setEnabled (locks > 0);
 
     waveform.refresh();
     pianoRoll.refresh();
@@ -343,13 +436,42 @@ void MainView::togglePlaySample()
     playSampleButton.setToggleState (playingSample, juce::dontSendNotification);
 }
 
+void MainView::showSlotMenu (int slot)
+{
+    const auto name = juce::String::charToString ((juce::juce_wchar) ('A' + slot));
+    const bool filled = processor.isSlotFilled (slot);
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Memorija " + name);
+    menu.addItem (1, "Spremi trenutni pattern");
+    menu.addItem (2, "Ucitaj", filled);
+    menu.addItem (3, "Obrisi", filled);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&slotButtons[(size_t) slot]),
+                        [this, slot] (int r)
+                        {
+                            if (r == 1) processor.storeSlot (slot);
+                            if (r == 2) processor.recallSlot (slot);
+                            if (r == 3) processor.clearSlot (slot);
+                        });
+}
+
 bool MainView::keyPressed (const juce::KeyPress& key)
 {
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
 
     if (c == 't')                     { processor.lazyTap(); return true; }
     if (c == 'p')                     { togglePlaySample(); return true; }
+    if (key.getModifiers().isCommandDown())
+    {
+        if (c == 'z' && key.getModifiers().isShiftDown()) { processor.historyForward(); return true; }
+        if (c == 'z')                                     { processor.historyBack(); return true; }
+        if (c == 'y')                                     { processor.historyForward(); return true; }
+        return false;
+    }
+
     if (c == 'r')                     { processor.randomize(); return true; }
+    if (c == 'v')                     { processor.variate(); return true; }
     if (key == juce::KeyPress::spaceKey)
     {
         processor.setPreviewing (! processor.isPreviewing());
