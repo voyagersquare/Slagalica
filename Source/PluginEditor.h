@@ -101,7 +101,8 @@ private:
     SlagalicaProcessor& processor;
 
     // Header
-    juce::TextButton loadButton, previewButton, saveMidiButton;
+    juce::TextButton loadButton, previewButton, saveMidiButton, syncButton;
+    std::unique_ptr<ButtonAttachment> syncAttachment;
     juce::Label fileLabel, infoLabel;
     DragMidiButton dragButton, dragWavButton;
 

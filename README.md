@@ -48,6 +48,9 @@ prebacuje u DAW kao MIDI.
    - **MEMORY A–H:** klik na prazno mjesto spremi trenutni pattern, klik na puno mjesto ga učita.
      Shift+klik prepisuje, desni klik otvara izbornik. Memorija se sprema u projekt.
 5. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
+   **SYNC** (uključen): Play u DAW-u sam pokrene preview, Stop ga zaustavi. Ako na traci već svira povučeni MIDI clip,
+   plugin to prepozna po notama iz DAW-a i ugasi svoj preview, da se pattern ne čuje dvaput. Isključi SYNC ako
+   želiš ručno upravljati previewom.
 6. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
    **DRAG WAV** – povuci gotov zvuk (renderirani loop, bez prekida na kraju) na audio traku. Desni klik = spremi `.wav`.
 7. **SONG** – upiši redoslijed memorija (npr. `AABA` ili `ABACABAD`, do 32 slova) i uključi `SONG`:

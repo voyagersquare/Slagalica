@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <bitset>
 #include "SampleData.h"
 #include "SamplerEngine.h"
 #include "Slicer.h"
@@ -210,6 +211,11 @@ private:
 
     std::atomic<bool> previewOn { false };
     bool wasPreviewing = false;
+    // Host sync: the preview starts and stops with the DAW transport.
+    bool wasHostPlaying = false;
+    bool autoPreview = false;            // started by the DAW's play button
+    std::bitset<128> previewHeld;        // keys the preview is holding
+    std::atomic<float>* pHostSync = nullptr;
     double previewBeat = 0.0;
     std::atomic<double> previewBeatForUI { -1.0 };
     std::atomic<double> hostBpm { 120.0 };

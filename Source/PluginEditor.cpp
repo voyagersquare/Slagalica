@@ -14,6 +14,11 @@ MainView::MainView (SlagalicaProcessor& p)
     previewButton.setClickingTogglesState (true);
     previewButton.onClick = [this] { processor.setPreviewing (previewButton.getToggleState()); };
 
+    setupButton (syncButton, "SYNC", "Sinkronizacija s DAW-om: Play u DAW-u pokrene preview, Stop ga zaustavi. "
+                                     "Ako na traci svira MIDI clip, preview se sam ugasi da se pattern ne cuje dvaput.");
+    syncButton.setClickingTogglesState (true);
+    syncAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "hostSync", syncButton);
+
     setupButton (saveMidiButton, "SAVE MIDI", "Spremi pattern kao .mid datoteku");
     saveMidiButton.onClick = [this] { openSaveMidiDialog(); };
 
@@ -349,7 +354,7 @@ void MainView::resized()
         loadButton.setBounds (h.removeFromLeft (90).reduced (0, 7));
         h.removeFromLeft (14);
 
-        auto right = h.removeFromRight (590);
+        auto right = h.removeFromRight (658);
         dragWavButton.setBounds (right.removeFromRight (155).reduced (0, 4));
         right.removeFromRight (6);
         dragButton.setBounds (right.removeFromRight (165).reduced (0, 4));
@@ -357,6 +362,8 @@ void MainView::resized()
         saveMidiButton.setBounds (right.removeFromRight (110).reduced (0, 7));
         right.removeFromRight (10);
         previewButton.setBounds (right.removeFromRight (120).reduced (0, 7));
+        right.removeFromRight (6);
+        syncButton.setBounds (right.removeFromRight (62).reduced (0, 7));
 
         fileLabel.setBounds (h.removeFromTop (h.getHeight() / 2 + 2));
         infoLabel.setBounds (h);

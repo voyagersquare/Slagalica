@@ -97,11 +97,15 @@ double estimateFrequency (const juce::AudioBuffer<float>& b, double sr)
 struct FakePlayHead : juce::AudioPlayHead
 {
     double bpm = 100.0;
+    bool playing = false;
+    double ppq = 0.0;
     juce::Optional<PositionInfo> getPosition() const override
     {
         PositionInfo info;
         info.setBpm (bpm);
-        info.setIsPlaying (false);
+        info.setIsPlaying (playing);
+        if (playing)
+            info.setPpqPosition (ppq);
         return info;
     }
 };
@@ -838,6 +842,76 @@ int main (int argc, char** argv)
                    && (int) kp.apvts.getRawParameterValue ("scale")->load() != 0,
                "AUTO on a 440 Hz sample sets SAMPLE KEY to A and a scale");
         sine.deleteFile();
+    }
+
+    std::cout << "Host sync (DAW play / stop)" << std::endl;
+    {
+        std::vector<int> hits4;
+        const auto loop4 = writeTestLoop (hits4);
+        FakePlayHead head;
+        head.bpm = 120.0;
+
+        SlagalicaProcessor hp;
+        hp.setPlayConfigDetails (0, 2, 44100.0, 512);
+        hp.prepareToPlay (44100.0, 512);
+        hp.setPlayHead (&head);
+        juce::String err;
+        hp.loadFile (loop4, err);
+        setParam (hp, "playThru", 0.0f);
+
+        // Runs the host transport for some time, moving its position like a DAW does.
+        auto runHost = [&] (double seconds, juce::MidiBuffer firstBlock = {})
+        {
+            juce::AudioBuffer<float> buf (2, 512);
+            float peak = 0.0f;
+            const int blocks = (int) (seconds * 44100.0 / 512.0);
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0) m = firstBlock;
+                hp.processBlock (buf, m);
+                peak = juce::jmax (peak, buf.getMagnitude (0, 512));
+                if (head.playing)
+                    head.ppq += 512.0 / 44100.0 * head.bpm / 60.0;
+            }
+            return peak;
+        };
+
+        runHost (0.3);
+        check (! hp.isPreviewing(), "host stopped: no preview");
+
+        head.playing = true;
+        head.ppq = 0.0;
+        const float playing = runHost (1.0);
+        check (hp.isPreviewing() && playing > 0.05f, "DAW play starts the preview by itself");
+        check (std::abs (hp.getPreviewBeat() - std::fmod (head.ppq - 512.0 / 44100.0 * 2.0, hp.getCurrent()->pattern.lengthBeats())) < 0.05,
+               "the preview follows the DAW position");
+
+        head.playing = false;
+        runHost (0.6);
+        check (! hp.isPreviewing() && runHost (0.3) < 1.0e-6f, "DAW stop stops the preview");
+
+        setParam (hp, "hostSync", 0.0f);
+        head.playing = true;
+        head.ppq = 0.0;
+        runHost (0.5);
+        check (! hp.isPreviewing(), "SYNC off: DAW play does not start the preview");
+        head.playing = false;
+        runHost (0.3);
+
+        setParam (hp, "hostSync", 1.0f);
+        head.playing = true;
+        head.ppq = 0.0;
+        runHost (0.2);
+        juce::MidiBuffer clip;
+        clip.addEvent (juce::MidiMessage::noteOn (1, 37, (juce::uint8) 100), 0);
+        runHost (0.1, clip);
+        check (! hp.isPreviewing(), "a MIDI clip on the track turns the automatic preview off (no double pattern)");
+        head.playing = false;
+        runHost (0.3);
+
+        hp.setPlayHead (nullptr);
+        loop4.deleteFile();
     }
 
     std::cout << "Engine: reverse / offset / stutter / slice ADSR" << std::endl;

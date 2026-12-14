@@ -62,6 +62,7 @@ SlagalicaProcessor::SlagalicaProcessor()
     pCycle       = apvts.getRawParameterValue ("cycle");
     pSampleKey   = apvts.getRawParameterValue ("sampleKey");
     pSongKey     = apvts.getRawParameterValue ("songKey");
+    pHostSync    = apvts.getRawParameterValue ("hostSync");
 
     publish (std::make_shared<Snapshot>());
     rememberChopSettings();
@@ -142,6 +143,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLa
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "mono", 1 }, "Mono", true));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "oneShot", 1 }, "One Shot", false));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "playThru", 1 }, "Play Through", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "hostSync", 1 }, "Host Sync", true));
 
     return layout;
 }
@@ -322,6 +324,36 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     std::array<PreviewEvent, 512> previewEvents;
     int numPreviewEvents = 0;
 
+    // Host sync: the DAW's play button starts the preview and its stop button stops it.
+    if (pHostSync->load() > 0.5f)
+    {
+        if (hostPlaying && ! wasHostPlaying)
+        {
+            autoPreview = true;
+            previewOn = true;
+        }
+        else if (! hostPlaying && wasHostPlaying)
+        {
+            autoPreview = false;
+            previewOn = false;
+        }
+    }
+    else
+    {
+        autoPreview = false;
+    }
+    wasHostPlaying = hostPlaying;
+
+    // A MIDI clip on the track already plays the pattern: the automatic preview gives way.
+    if (autoPreview)
+        for (const auto m : midi)
+            if (m.getMessage().isNoteOn())
+            {
+                autoPreview = false;
+                previewOn = false;
+                break;
+            }
+
     const Pattern& play = snap.playPattern();
     const bool previewNow = previewOn.load() && snap.numSlices() > 0 && ! play.notes.empty();
 
@@ -394,7 +426,13 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     else
     {
         if (wasPreviewing)
-            engine.releaseAll (false);
+        {
+            // Release only what the preview holds, so notes from the DAW keep sounding.
+            for (int key = 0; key < 128; ++key)
+                if (previewHeld[(size_t) key])
+                    engine.releaseTag (key);
+            previewHeld.reset();
+        }
 
         previewBeatForUI = -1.0;
     }
@@ -441,10 +479,16 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         {
             const auto& e = previewEvents[(size_t) previewIndex++];
             if (e.isOn)
+            {
                 handleNoteOn (e.note, (float) juce::jlimit (-bendRange, bendRange, e.src->pitch), e.velocity / 127.0f,
                               e.src->reverse, e.src->probability, e.src->startOffset, e.src->stutter);
+                previewHeld.set ((size_t) juce::jlimit (0, 127, e.note));
+            }
             else
+            {
                 engine.releaseTag (e.note);
+                previewHeld.reset ((size_t) juce::jlimit (0, 127, e.note));
+            }
         }
         else
         {
