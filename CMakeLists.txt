@@ -54,6 +54,7 @@ target_sources(Slagalica PRIVATE
     Source/TimeStretch.cpp
     Source/UI/SlagalicaLookAndFeel.cpp
     Source/UI/WaveformView.cpp
+    Source/UI/SliceEditor.cpp
     Source/UI/PianoRoll.cpp
     Source/UI/DragMidiButton.cpp)
 
@@ -92,6 +93,7 @@ if(SLAGALICA_BUILD_TESTS)
         Source/TimeStretch.cpp
         Source/UI/SlagalicaLookAndFeel.cpp
         Source/UI/WaveformView.cpp
+        Source/UI/SliceEditor.cpp
         Source/UI/PianoRoll.cpp
         Source/UI/DragMidiButton.cpp)
 

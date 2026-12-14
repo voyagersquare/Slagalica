@@ -50,6 +50,7 @@ private:
     juce::Rectangle<float> noteBounds (const PatternNote& n) const;
     int noteAt (juce::Point<float> p) const;
     int edgeAt (int noteIndex, juce::Point<float> p) const;   // -1 left edge, 1 right edge, 0 body
+    void showNoteMenu (int noteIndex);
     void publishEdit (const PatternNote& tracked);
 
     SlagalicaProcessor& processor;

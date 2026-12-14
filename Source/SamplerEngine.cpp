@@ -27,11 +27,13 @@ void SamplerEngine::beginRelease (Voice& v, bool fast)
     if (! v.active)
         return;
 
-    v.stage = 2;
-    v.releaseStep = stepForMs (fast ? 4.0f : juce::jmax (1.0f, settings.releaseMs));
+    if (fast)
+        v.releaseStep = stepForMs (4.0f);
+
+    v.stage = release;
 }
 
-void SamplerEngine::startVoice (int tag, int slice, juce::Range<int> range, float semitones, float velocity)
+void SamplerEngine::startVoice (int tag, int slice, juce::Range<int> range, const NoteParams& p)
 {
     if (sample == nullptr || range.getLength() <= 1)
         return;
@@ -59,21 +61,50 @@ void SamplerEngine::startVoice (int tag, int slice, juce::Range<int> range, floa
         if (voices[(size_t) i].age < oldest) { oldest = voices[(size_t) i].age; index = i; }
     }
 
+    const int n = sample->getNumSamples();
+    const int start = juce::jlimit (0, n, range.getStart());
+    const int end = juce::jlimit (start, n, range.getEnd());
+    const int length = end - start;
+    if (length <= 1)
+        return;
+
+    // Playthrough: a held note keeps playing into the following slices (auditions stay on their slice).
+    const bool thru = settings.playThrough && tag != auditionTag;
+    const double skip = juce::jlimit (0.0f, 0.9f, p.startOffset) * (double) length;
+
     auto& v = voices[(size_t) index];
     v.active = true;
     v.tag = tag;
     v.slice = slice;
-    v.start = juce::jmax (0, range.getStart());
-    // Playthrough: a held note keeps playing into the following slices (auditions stay on their slice).
-    v.end = (settings.playThrough && tag != auditionTag) ? sample->getNumSamples()
-                                                         : juce::jmin (sample->getNumSamples(), range.getEnd());
-    v.pos = (double) v.start;
-    v.increment = (sample->sampleRate / hostRate) * std::pow (2.0, (double) semitones / 12.0);
-    v.gain = juce::jlimit (0.0f, 1.0f, velocity);
+    v.forward = ! p.reverse;
+
+    if (v.forward)
+    {
+        v.lo = start;
+        v.hi = thru ? n : end;
+        v.pos = start + skip;
+    }
+    else
+    {
+        v.lo = thru ? 0 : start;
+        v.hi = end;
+        v.pos = end - 1 - skip;
+    }
+
+    const double speed = (sample->sampleRate / hostRate) * std::pow (2.0, (double) p.semitones / 12.0);
+    v.increment = v.forward ? speed : -speed;
+
+    v.loopStart = v.pos;
+    v.loopLength = p.loopSamples > 8 ? (double) p.loopSamples : 0.0;
+    v.loopFade = juce::jmax (1.0, juce::jmin (0.0015 * sample->sampleRate, v.loopLength * 0.25));
+
+    v.gain = juce::jlimit (0.0f, 1.0f, p.velocity) * juce::jlimit (0.0f, 8.0f, p.gain);
     v.env = 0.0f;
-    v.stage = 0;
-    v.attackStep = stepForMs (juce::jmax (0.3f, settings.attackMs));
-    v.releaseStep = stepForMs (juce::jmax (1.0f, settings.releaseMs));
+    v.stage = attack;
+    v.attackStep = stepForMs (juce::jmax (0.3f, p.attackMs >= 0.0f ? p.attackMs : settings.attackMs));
+    v.sustainLevel = juce::jlimit (0.0f, 1.0f, p.sustain);
+    v.decayStep = p.decayMs > 0.0f ? stepForMs (p.decayMs) : 0.0f;
+    v.releaseStep = stepForMs (juce::jmax (1.0f, p.releaseMs >= 0.0f ? p.releaseMs : settings.releaseMs));
     v.oneShot = settings.oneShot && tag != auditionTag;
     v.age = ++ageCounter;
 
@@ -83,7 +114,7 @@ void SamplerEngine::startVoice (int tag, int slice, juce::Range<int> range, floa
 void SamplerEngine::releaseTag (int tag)
 {
     for (auto& v : voices)
-        if (v.active && v.tag == tag && v.stage != 2 && ! v.oneShot)
+        if (v.active && v.tag == tag && v.stage != release && ! v.oneShot)
             beginRelease (v, false);
 }
 
@@ -105,7 +136,7 @@ void SamplerEngine::killAll()
 
 static inline float hermite (const float* d, int n, double pos)
 {
-    const int i = (int) pos;
+    const int i = (int) std::floor (pos);
     const float t = (float) (pos - i);
     auto at = [d, n] (int k) { return d[juce::jlimit (0, n - 1, k)]; };
 
@@ -139,26 +170,61 @@ void SamplerEngine::render (juce::AudioBuffer<float>& out, int startSample, int 
 
         for (int i = 0; i < numSamples; ++i)
         {
-            if (v.pos >= v.end)
+            // Stutter: jump back to the loop start.
+            if (v.loopLength > 0.0)
+            {
+                if (v.forward && v.pos >= v.loopStart + v.loopLength)
+                    v.pos -= v.loopLength;
+                else if (! v.forward && v.pos <= v.loopStart - v.loopLength)
+                    v.pos += v.loopLength;
+            }
+
+            if (v.forward ? v.pos >= v.hi : v.pos < v.lo)
             {
                 v.active = false;
                 break;
             }
 
-            if (v.stage == 0)
+            switch (v.stage)
             {
-                v.env += v.attackStep;
-                if (v.env >= 1.0f) { v.env = 1.0f; v.stage = 1; }
-            }
-            else if (v.stage == 2)
-            {
-                v.env -= v.releaseStep;
-                if (v.env <= 0.0f) { v.active = false; break; }
+                case attack:
+                    v.env += v.attackStep;
+                    if (v.env >= 1.0f)
+                    {
+                        v.env = 1.0f;
+                        v.stage = v.decayStep > 0.0f ? decay : sustain;
+                    }
+                    break;
+                case decay:
+                    v.env -= v.decayStep;
+                    if (v.env <= v.sustainLevel)
+                    {
+                        v.env = v.sustainLevel;
+                        v.stage = sustain;
+                    }
+                    break;
+                case sustain:
+                    break;
+                default:
+                    v.env -= v.releaseStep;
+                    if (v.env <= 0.0f) { v.active = false; }
+                    break;
             }
 
-            const double remaining = v.end - v.pos;
-            const float tail = remaining < fadeLen ? (float) (remaining / fadeLen) : 1.0f;
-            const float g = v.gain * v.env * tail * settings.gain;
+            if (! v.active)
+                break;
+
+            const double remaining = v.forward ? v.hi - v.pos : v.pos - v.lo;
+            float g = v.gain * v.env * settings.gain;
+            if (remaining < fadeLen)
+                g *= (float) (remaining / fadeLen);
+
+            if (v.loopLength > 0.0)
+            {
+                const double d = v.forward ? v.pos - v.loopStart : v.loopStart - v.pos;
+                const double w = juce::jmin (1.0, d / v.loopFade, (v.loopLength - d) / v.loopFade);
+                g *= (float) juce::jmax (0.0, w);
+            }
 
             const float l = hermite (srcL, n, v.pos) * g;
             const float r = hermite (srcR, n, v.pos) * g;

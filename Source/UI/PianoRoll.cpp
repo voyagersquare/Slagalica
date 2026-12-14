@@ -222,6 +222,21 @@ void PianoRoll::paint (juce::Graphics& g)
         g.drawVerticalLine ((int) x, (float) headerHeight, (float) getHeight());
     }
 
+    // Polymeter: where the figure starts again.
+    if (pattern.cycleSteps > 0)
+    {
+        const double cycleBeats = pattern.cycleSteps * pattern.stepBeats;
+        const float dash[] = { 4.0f, 4.0f };
+        for (double b = cycleBeats; b < pattern.lengthBeats() - 1.0e-9; b += cycleBeats)
+        {
+            const float x = beatToX (b);
+            if (x < visible.getX() - 1.0f || x > visible.getRight() + 1.0f)
+                continue;
+            g.setColour (Colours::violet.withAlpha (0.85f));
+            g.drawDashedLine (juce::Line<float> (x, (float) headerHeight, x, (float) getHeight()), dash, 2, 1.5f);
+        }
+    }
+
     // Locked steps (column tint).
     for (int s = 0; s < steps; ++s)
     {
@@ -250,7 +265,7 @@ void PianoRoll::paint (juce::Graphics& g)
 
         const bool isRoll = n.fixedLength && n.lengthBeats < pattern.stepBeats - 1.0e-9;
         const auto neon = n.pitch != 0 ? Colours::magenta : (isRoll ? Colours::violet : Colours::cyan);
-        const float level = 0.45f + 0.55f * (n.velocity / 127.0f);
+        const float level = (0.45f + 0.55f * (n.velocity / 127.0f)) * (0.35f + 0.65f * n.probability);
         const bool active = n.slice == playingSlice;
         const bool hovered = i == hoverNote || i == dragNote;
 
@@ -273,6 +288,49 @@ void PianoRoll::paint (juce::Graphics& g)
         {
             g.setColour (juce::Colours::white);
             g.drawText (pitchText, r.reduced (8.0f, 0.0f), juce::Justification::centredLeft, false);
+        }
+
+        // Expression marks: reverse arrow, start offset tick, stutter hatching, probability.
+        if (r.getHeight() >= 6.0f)
+        {
+            const float cy = r.getCentreY();
+            const float h = juce::jmin (4.5f, r.getHeight() * 0.3f);
+            float markX = r.getRight() - 4.0f;
+
+            if (n.reverse && r.getWidth() >= 14.0f)
+            {
+                juce::Path arrow;
+                arrow.addTriangle (markX - 8.0f, cy, markX, cy - h, markX, cy + h);
+                g.setColour (Colours::yellow);
+                g.fillPath (arrow);
+                markX -= 12.0f;
+            }
+
+            if (n.probability < 0.999f)
+            {
+                const auto text = juce::String (juce::roundToInt (n.probability * 100.0f)) + "%";
+                const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), text) + 2.0f;
+                const float pitchWidth = n.pitch != 0 ? juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), pitchText) + 12.0f : 0.0f;
+                if (markX - tw > r.getX() + 4.0f + pitchWidth)
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.9f));
+                    g.drawText (text, juce::Rectangle<float> (markX - tw, r.getY(), tw, r.getHeight()), juce::Justification::centredRight, false);
+                }
+            }
+
+            if (n.startOffset > 0.001f)
+            {
+                g.setColour (Colours::yellow);
+                g.fillRect (juce::Rectangle<float> (r.getX() + 2.0f, r.getY() + 2.0f, 2.0f, r.getHeight() - 4.0f));
+            }
+
+            if (n.stutter > 0)
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.45f));
+                const float gap = n.stutter == 1 ? 6.0f : (n.stutter == 2 ? 4.0f : 3.0f);
+                for (float x = r.getX() + 6.0f; x < r.getRight() - 2.0f; x += gap)
+                    g.drawVerticalLine ((int) x, r.getBottom() - juce::jmin (6.0f, r.getHeight() * 0.4f), r.getBottom() - 1.0f);
+            }
         }
 
         // Resize handles: a small two-way arrow on each side of the hovered note.
@@ -299,9 +357,9 @@ void PianoRoll::paint (juce::Graphics& g)
         }
     }
 
-    // Preview playhead.
+    // Preview playhead (hidden while a song plays: the roll shows only the current pattern).
     const double beat = processor.getPreviewBeat();
-    if (beat >= 0.0)
+    if (beat >= 0.0 && ! snap->songActive)
     {
         const float x = beatToX (beat);
         juce::Path line;
@@ -474,10 +532,7 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isPopupMenu())
     {
         if (hit >= 0)
-        {
-            editPattern.notes[(size_t) hit].pitch = 0;
-            processor.setPattern (editPattern);
-        }
+            showNoteMenu (hit);
         return;
     }
 
@@ -539,6 +594,52 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
 
     processor.auditionSlice (slice);
     publishEdit (n);
+}
+
+void PianoRoll::showNoteMenu (int noteIndex)
+{
+    const auto n = editPattern.notes[(size_t) noteIndex];
+
+    juce::PopupMenu menu, prob, offset, stutter;
+    for (int p : { 100, 80, 60, 40, 20 })
+        prob.addItem (100 + p, juce::String (p) + " %", true, juce::roundToInt (n.probability * 100.0f) == p);
+    for (int o : { 0, 25, 50, 75 })
+        offset.addItem (200 + o, o == 0 ? juce::String ("Od pocetka") : juce::String (o) + " % slicea", true,
+                        juce::roundToInt (n.startOffset * 100.0f) == o);
+    const auto names = PatternTools::stutterNames();
+    for (int i = 0; i < names.size(); ++i)
+        stutter.addItem (300 + i, names[i], true, n.stutter == i);
+
+    menu.addSectionHeader ("NOTA: SLICE " + juce::String (n.slice + 1).paddedLeft ('0', 2));
+    menu.addItem (1, "Reverse (unatrag)", true, n.reverse);
+    menu.addSubMenu ("Probability (sansa)", prob);
+    menu.addSubMenu ("Start offset", offset);
+    menu.addSubMenu ("Stutter", stutter);
+    menu.addSeparator();
+    menu.addItem (2, "Pitch na 0", n.pitch != 0);
+    menu.addItem (3, "Ocisti efekte note", n.hasExpression());
+    menu.addItem (4, "Obrisi notu");
+
+    juce::Component::SafePointer<PianoRoll> safeThis (this);
+    const auto pattern = editPattern;
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                        [safeThis, pattern, noteIndex] (int result)
+                        {
+                            if (safeThis == nullptr || result == 0)
+                                return;
+
+                            auto p = pattern;
+                            auto& note = p.notes[(size_t) noteIndex];
+                            if (result == 1)                         note.reverse = ! note.reverse;
+                            else if (result == 2)                    note.pitch = 0;
+                            else if (result == 3)                    { note.reverse = false; note.probability = 1.0f; note.startOffset = 0.0f; note.stutter = 0; }
+                            else if (result == 4)                    p.notes.erase (p.notes.begin() + noteIndex);
+                            else if (result >= 100 && result < 200)  note.probability = (float) (result - 100) / 100.0f;
+                            else if (result >= 200 && result < 300)  note.startOffset = (float) (result - 200) / 100.0f;
+                            else if (result >= 300)                  note.stutter = result - 300;
+
+                            safeThis->processor.setPattern (p);
+                        });
 }
 
 void PianoRoll::publishEdit (const PatternNote& tracked)
@@ -652,7 +753,9 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
             const int range = processor.getBendRange();
             const float amount = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
             const int delta = amount > 0 ? 1 : (amount < 0 ? -1 : 0);
-            n.pitch = juce::jlimit (-range, range, n.pitch + delta);
+            const int scale = processor.getScale();
+            if (delta != 0)
+                n.pitch = juce::jlimit (-range, range, scale > 0 ? PatternTools::stepInScale (n.pitch, delta, scale) : n.pitch + delta);
             processor.setPattern (pattern);
         }
         return;

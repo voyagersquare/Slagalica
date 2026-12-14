@@ -2,7 +2,7 @@
 
 //==============================================================================
 MainView::MainView (SlagalicaProcessor& p)
-    : processor (p), dragButton (p), waveform (p), pianoRoll (p)
+    : processor (p), dragButton (p), dragWavButton (p, true), waveform (p), pianoRoll (p)
 {
     setWantsKeyboardFocus (true);
 
@@ -24,6 +24,9 @@ MainView::MainView (SlagalicaProcessor& p)
     addAndMakeVisible (fileLabel);
     addAndMakeVisible (infoLabel);
     addAndMakeVisible (dragButton);
+    addAndMakeVisible (dragWavButton);
+    dragButton.onRightClick = [this] { openSaveMidiDialog(); };
+    dragWavButton.onRightClick = [this] { openSaveWavDialog(); };
 
     addAndMakeVisible (waveform);
 
@@ -74,6 +77,12 @@ MainView::MainView (SlagalicaProcessor& p)
     setupKnob (swing, "swing", "SWING", "Pomice svaki drugi korak mreze kasnije (100% = triola)");
     setupKnob (humanize, "humanize", "HUMAN", "Nasumicna jacina (velocity) novih nota");
     setupKnob (ratchet, "ratchet", "RATCHET", "Sansa da nota postane brzi roll od 2-4 udarca");
+    setupKnob (reverse, "reverse", "REVERSE", "Sansa da nota svira slice unatrag");
+    setupKnob (probability, "probability", "PROB", "Koliki dio nota svira samo ponekad (30-80 % sanse svaki put). Pattern tako zivi u loopu.");
+    setupKnob (offset, "offset", "OFFSET", "Sansa da nota krene od nasumicnog mjesta unutar slicea");
+    setupKnob (stutter, "stutter", "STUTTER", "Sansa za stutter: kratki dio pocetka slicea se brzo ponavlja (1/32, 1/64, 1/128)");
+    setupChoice (scale, "scale", "SCALE", "Ljestvica za PITCH: promjene pitcha ostaju u ljestvici (u odnosu na ton samplea)");
+    setupChoice (cycle, "cycle", "POLY", "Polimetrija: figura od N koraka se ponavlja preko taktova (npr. 3 ili 5 preko 4/4)");
 
     // Pattern toolbar
     setupButton (randomizeButton, "RANDOMIZE", "Slozi novi nasumicni pattern (R). Zakljucani koraci ostaju.");
@@ -102,6 +111,29 @@ MainView::MainView (SlagalicaProcessor& p)
     historyLabel.setJustificationType (juce::Justification::centred);
     historyLabel.setColour (juce::Label::textColourId, Colours::cyan);
     addAndMakeVisible (historyLabel);
+
+    setupButton (songButton, "SONG", "Song mode: PREVIEW, DRAG MIDI i DRAG WAV koriste lanac memorija (npr. AABA) umjesto trenutnog patterna");
+    songButton.setClickingTogglesState (true);
+    songButton.setColour (juce::TextButton::buttonColourId, Colours::violet);
+    songButton.setColour (juce::TextButton::buttonOnColourId, Colours::violet);
+    songButton.onClick = [this] { processor.setSongMode (songButton.getToggleState()); };
+
+    songChain.setTooltip ("Redoslijed memorija za song mode, npr. AABA ili ABACABAD (do 32 slova)");
+    songChain.setFont (SlagalicaLookAndFeel::monoFont (15.0f, true));
+    songChain.setJustification (juce::Justification::centred);
+    songChain.setInputRestrictions (32, "ABCDEFGHabcdefgh");
+    songChain.setColour (juce::TextEditor::backgroundColourId, Colours::display);
+    songChain.setColour (juce::TextEditor::textColourId, Colours::cyan);
+    songChain.setColour (juce::TextEditor::outlineColourId, Colours::violet.withAlpha (0.6f));
+    songChain.setColour (juce::TextEditor::focusedOutlineColourId, Colours::violet);
+    songChain.setText (processor.getSongChain(), false);
+    songChain.onTextChange = [this] { processor.setSongChain (songChain.getText()); };
+    songChain.onReturnKey = [this] { grabKeyboardFocus(); };
+    addAndMakeVisible (songChain);
+
+    songLabel.setFont (SlagalicaLookAndFeel::monoFont (12.0f, true));
+    songLabel.setColour (juce::Label::textColourId, Colours::violet);
+    addAndMakeVisible (songLabel);
 
     memoryLabel.setText ("MEMORY", juce::dontSendNotification);
     memoryLabel.setFont (SlagalicaLookAndFeel::titleFont (11.0f));
@@ -290,6 +322,10 @@ void MainView::paint (juce::Graphics& g)
                 samplePanel.withHeight (18).withTrimmedLeft (130).withTrimmedRight (40), juce::Justification::centredRight);
     g.drawText ("klik = nota   rub note = duljina   kotacic = zoom   shift+kotacic = vert. zoom   ctrl+kotacic = pitch   klik na takt = lock",
                 rollPanel.withHeight (18).withTrimmedLeft (150).withTrimmedRight (40), juce::Justification::centredRight);
+
+    g.setColour (Colours::magenta.withAlpha (0.55f));
+    g.drawFittedText ("desni klik na slice u waveformu\n= gain / pitch / reverse / ADSR slicea",
+                      sliceHintArea, juce::Justification::centredLeft, 2);
 }
 
 void MainView::resized()
@@ -303,8 +339,10 @@ void MainView::resized()
         loadButton.setBounds (h.removeFromLeft (90).reduced (0, 7));
         h.removeFromLeft (14);
 
-        auto right = h.removeFromRight (430);
-        dragButton.setBounds (right.removeFromRight (170).reduced (0, 4));
+        auto right = h.removeFromRight (590);
+        dragWavButton.setBounds (right.removeFromRight (155).reduced (0, 4));
+        right.removeFromRight (6);
+        dragButton.setBounds (right.removeFromRight (165).reduced (0, 4));
         right.removeFromRight (10);
         saveMidiButton.setBounds (right.removeFromRight (110).reduced (0, 7));
         right.removeFromRight (10);
@@ -332,7 +370,7 @@ void MainView::resized()
     }
 
     area.removeFromTop (8);
-    auto controls = area.removeFromTop (164);
+    auto controls = area.removeFromTop (236);
     chopPanel = controls.removeFromLeft (310);
     controls.removeFromLeft (8);
     samplerPanel = controls.removeFromRight (370);
@@ -342,15 +380,17 @@ void MainView::resized()
     {
         auto inner = chopPanel.reduced (12).withTrimmedTop (16);
         auto col1 = inner.removeFromLeft (104);
+        col1.removeFromTop (20);
         placeChoice (chopMode, col1.removeFromTop (52));
-        col1.removeFromTop (8);
+        col1.removeFromTop (30);
         placeChoice (slices, col1.removeFromTop (52));
 
         inner.removeFromLeft (6);
         placeKnob (sensitivity, inner.removeFromLeft (76).withSizeKeepingCentre (76, 96));
 
         inner.removeFromLeft (10);
-        const int bh = 30, gap = (inner.getHeight() - 3 * bh) / 2;
+        inner = inner.reduced (0, 16);
+        const int bh = 34, gap = (inner.getHeight() - 3 * bh) / 2;
         playSampleButton.setBounds (inner.removeFromTop (bh));
         inner.removeFromTop (gap);
         tapButton.setBounds (inner.removeFromTop (bh));
@@ -362,29 +402,42 @@ void MainView::resized()
         auto inner = patternPanel.reduced (12).withTrimmedTop (16);
         auto col1 = inner.removeFromLeft (76);
         placeChoice (bars, col1.removeFromTop (52));
-        col1.removeFromTop (8);
+        col1.removeFromTop (14);
         placeChoice (grid, col1.removeFromTop (52));
+        col1.removeFromTop (14);
+        placeChoice (cycle, col1.removeFromTop (52));
 
-        inner.removeFromLeft (6);
-        const int w = inner.getWidth() / 8;
-        for (auto* k : { &density, &repeat, &pitchChance, &pitchRange, &gate, &swing, &humanize, &ratchet })
-            placeKnob (*k, inner.removeFromLeft (w).withSizeKeepingCentre (w, 96));
+        inner.removeFromLeft (8);
+        auto col2 = inner.removeFromLeft (112);
+        placeChoice (scale, col2.removeFromTop (52));
+
+        inner.removeFromLeft (4);
+        auto row1 = inner.removeFromTop (inner.getHeight() / 2);
+        auto row2 = inner;
+        const int w = row1.getWidth() / 6;
+        for (auto* k : { &density, &repeat, &pitchChance, &pitchRange, &gate, &swing })
+            placeKnob (*k, row1.removeFromLeft (w).withSizeKeepingCentre (w, 96));
+        for (auto* k : { &humanize, &ratchet, &reverse, &probability, &offset, &stutter })
+            placeKnob (*k, row2.removeFromLeft (w).withSizeKeepingCentre (w, 96));
     }
 
     {
         auto inner = samplerPanel.reduced (12).withTrimmedTop (16);
-        auto toggles = inner.removeFromRight (74);
-        const int gap = (toggles.getHeight() - 3 * 28) / 4;
-        for (auto* b : { &monoButton, &oneShotButton, &thruButton })
-        {
-            toggles.removeFromTop (gap);
-            b->setBounds (toggles.removeFromTop (28));
-        }
+        auto toggles = inner.removeFromRight (74).reduced (0, 12);
+        const int gap = (toggles.getHeight() - 3 * 32) / 2;
+        monoButton.setBounds (toggles.removeFromTop (32));
+        toggles.removeFromTop (gap);
+        oneShotButton.setBounds (toggles.removeFromTop (32));
+        toggles.removeFromTop (gap);
+        thruButton.setBounds (toggles.removeFromTop (32));
 
         inner.removeFromRight (6);
         const int w = inner.getWidth() / 5;
         for (auto* k : { &volume, &attack, &release, &bendRange, &rootNote })
             placeKnob (*k, inner.removeFromLeft (w).withSizeKeepingCentre (w, 96));
+
+        // Hint for the per-slice settings below the knobs.
+        sliceHintArea = samplerPanel.reduced (16).removeFromBottom (36).withTrimmedRight (80);
     }
 
     area.removeFromTop (8);
@@ -404,6 +457,13 @@ void MainView::resized()
         undoButton.setBounds (t.removeFromLeft (34));
         historyLabel.setBounds (t.removeFromLeft (70));
         redoButton.setBounds (t.removeFromLeft (34));
+
+        t.removeFromLeft (16);
+        songButton.setBounds (t.removeFromLeft (66));
+        t.removeFromLeft (4);
+        songChain.setBounds (t.removeFromLeft (96).reduced (0, 3));
+        t.removeFromLeft (4);
+        songLabel.setBounds (t.removeFromLeft (46));
 
         unlockButton.setBounds (t.removeFromRight (100));
         t.removeFromRight (24);
@@ -522,6 +582,11 @@ void MainView::refreshAll()
     resized();   // the piano roll height depends on the number of slices
     repaint (headerArea);
     dragButton.repaint();
+    dragWavButton.repaint();
+
+    songButton.setToggleState (processor.isSongMode(), juce::dontSendNotification);
+    if (! songChain.hasKeyboardFocus (false) && songChain.getText() != processor.getSongChain())
+        songChain.setText (processor.getSongChain(), false);
 }
 
 void MainView::timerCallback()
@@ -535,6 +600,13 @@ void MainView::timerCallback()
     waveform.updatePlayhead();
     pianoRoll.updatePlayhead();
     updateStretchInfo();
+
+    {
+        const auto pos = processor.getSongPosition();
+        const auto text = pos.isNotEmpty() ? pos : (processor.isSongMode() ? juce::String ("ON") : juce::String());
+        if (songLabel.getText() != text)
+            songLabel.setText (text, juce::dontSendNotification);
+    }
 
     if (playingSample && processor.getPlayheadSample() < 0.0)
     {
@@ -656,7 +728,7 @@ void MainView::openLoadDialog()
 void MainView::openSaveMidiDialog()
 {
     const auto snap = processor.getCurrent();
-    if (snap->pattern.notes.empty())
+    if (snap->playPattern().notes.empty())
         return;
 
     const juce::String name = (snap->sample != nullptr ? snap->sample->name : juce::String ("Slagalica")) + "_pattern.mid";
@@ -675,6 +747,33 @@ void MainView::openSaveMidiDialog()
                                   file = file.withFileExtension ("mid");
 
                               if (! processor.exportMidi (file))
+                                  juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Slagalica",
+                                                                          "Ne mogu spremiti " + file.getFullPathName());
+                          });
+}
+
+void MainView::openSaveWavDialog()
+{
+    const auto snap = processor.getCurrent();
+    if (snap->numSlices() == 0 || snap->playPattern().notes.empty())
+        return;
+
+    const juce::String name = (snap->sample != nullptr ? snap->sample->name : juce::String ("Slagalica")) + "_pattern.wav";
+    chooser = std::make_unique<juce::FileChooser> ("Spremi WAV",
+                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (name),
+                                                   "*.wav");
+
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+                              if (file == juce::File())
+                                  return;
+
+                              if (! file.hasFileExtension ("wav"))
+                                  file = file.withFileExtension ("wav");
+
+                              if (! processor.exportWav (file))
                                   juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Slagalica",
                                                                           "Ne mogu spremiti " + file.getFullPathName());
                           });

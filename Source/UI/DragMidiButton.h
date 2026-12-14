@@ -8,7 +8,10 @@ class DragMidiButton : public juce::Component,
                        public juce::SettableTooltipClient
 {
 public:
-    explicit DragMidiButton (SlagalicaProcessor& p);
+    // audio = false drags the pattern as MIDI, true as a rendered WAV loop.
+    explicit DragMidiButton (SlagalicaProcessor& p, bool audio = false);
+
+    std::function<void()> onRightClick;
 
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override  { repaint(); }
@@ -19,6 +22,7 @@ public:
 
 private:
     SlagalicaProcessor& processor;
+    const bool audio;
     bool dragging = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DragMidiButton)

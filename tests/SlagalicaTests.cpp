@@ -5,6 +5,8 @@
 #include "PluginEditor.h"
 #include "SamplerEngine.h"
 #include "UI/PianoRoll.h"
+#include "UI/SliceEditor.h"
+#include "UI/SlagalicaLookAndFeel.h"
 #include <iostream>
 #include <set>
 
@@ -589,6 +591,274 @@ int main (int argc, char** argv)
         check (std::abs (run (true, true, true, true, false, 3000) - 0.25f) < 1.0e-3f, "MONO on: the new note cuts the previous one");
     }
 
+    std::cout << "Note expression (reverse / probability / offset / stutter)" << std::endl;
+    {
+        GeneratorSettings g;
+        g.numSlices = 8;
+        g.bars = 2;
+        g.density = 1.0f;
+        g.reverse = 1.0f;
+        g.probability = 1.0f;
+        g.offset = 1.0f;
+        g.stutter = 1.0f;
+        juce::Random rnd (7);
+        const auto p = PatternTools::generate (g, rnd);
+        bool allRev = ! p.notes.empty(), probOk = true, offOk = true, stutOk = true;
+        for (const auto& n : p.notes)
+        {
+            allRev &= n.reverse;
+            probOk &= n.probability >= 0.299f && n.probability <= 0.801f;
+            offOk &= n.startOffset > 0.0f && n.startOffset <= 0.751f;
+            stutOk &= n.stutter >= 1 && n.stutter <= 3;
+        }
+        check (allRev, "REVERSE 100%: every note plays backwards");
+        check (probOk, "PROB 100%: every note gets a 30-80% chance");
+        check (offOk, "OFFSET 100%: every note starts inside its slice");
+        check (stutOk, "STUTTER 100%: every note stutters (1/32..1/128)");
+
+        g.reverse = g.probability = g.offset = g.stutter = 0.0f;
+        g.pitchChance = 1.0f;
+        g.pitchRange = 12;
+        g.scale = 2;   // minor
+        const auto scaled = PatternTools::generate (g, rnd);
+        bool inScale = true;
+        std::set<int> used;
+        for (const auto& n : scaled.notes)
+        {
+            inScale &= n.pitch != 0 && PatternTools::isInScale (n.pitch, 2);
+            used.insert (((n.pitch % 12) + 12) % 12);
+        }
+        check (inScale && used.count (4) == 0 && used.count (11) == 0, "SCALE Minor: every pitch is in the minor scale");
+        check (PatternTools::stepInScale (0, 1, 1) == 2 && PatternTools::stepInScale (4, 1, 1) == 5 && PatternTools::stepInScale (0, -1, 1) == -1,
+               "Ctrl+wheel steps through the scale (major: 0 -> 2, 4 -> 5, 0 -> -1)");
+
+        g.pitchChance = 0.0f;
+        g.scale = 0;
+        g.density = 0.8f;
+        g.cycleSteps = 5;
+        const auto poly = PatternTools::generate (g, rnd);
+        bool repeats = poly.cycleSteps == 5;
+        for (const auto& n : poly.notes)
+        {
+            const double shifted = n.startBeat + 5 * poly.stepBeats;
+            if (shifted >= poly.lengthBeats())
+                continue;
+            bool found = false;
+            for (const auto& m : poly.notes)
+                found |= std::abs (m.startBeat - shifted) < 1.0e-9 && m.slice == n.slice;
+            repeats &= found;
+        }
+        check (repeats && ! poly.notes.empty(), "POLY 5: the 5-step figure repeats over 2 bars");
+
+        // MIDI export carries the expression as controllers.
+        Pattern ex;
+        ex.bars = 1;
+        PatternNote a, b;
+        a.slice = 0; a.reverse = true; a.stutter = 2;
+        b.slice = 1; b.startBeat = 1.0; b.probability = 0.5f; b.startOffset = 0.25f;
+        ex.notes = { a, b };
+        const auto midiFile = PatternTools::toMidiFile (ex, 36, 24, 120.0);
+        int ccRev = 0, ccProb = 0, ccOff = 0, ccStut = 0, firstRev = -1, secondProb = -1;
+        const auto* track = midiFile.getTrack (0);
+        for (int i = 0; i < track->getNumEvents(); ++i)
+        {
+            const auto& m = track->getEventPointer (i)->message;
+            if (! m.isController()) continue;
+            const int cc = m.getControllerNumber();
+            if (cc == PatternTools::ccReverse)     { ++ccRev; if (firstRev < 0) firstRev = m.getControllerValue(); }
+            if (cc == PatternTools::ccProbability) { ++ccProb; if (ccProb == 2) secondProb = m.getControllerValue(); }
+            if (cc == PatternTools::ccOffset)      ++ccOff;
+            if (cc == PatternTools::ccStutter)     ++ccStut;
+        }
+        check (ccRev == 3 && ccProb == 3 && ccOff == 3 && ccStut == 3 && firstRev == 127 && secondProb == 64,
+               "MIDI export: CC102-105 before every note, plus a reset");
+
+        auto copy = PatternTools::fromValueTree (PatternTools::toValueTree (ex));
+        check (copy == ex, "note expression is saved with the pattern");
+    }
+
+    std::cout << "Engine: reverse / offset / stutter / slice ADSR" << std::endl;
+    {
+        // A ramp: the value tells where in the sample the voice reads.
+        SampleData data;
+        data.sampleRate = 44100.0;
+        data.buffer.setSize (1, 40000);
+        for (int i = 0; i < 40000; ++i)
+            data.buffer.setSample (0, i, (float) i / 40000.0f);
+
+        auto play = [&data] (const SamplerEngine::NoteParams& np, int frames)
+        {
+            SamplerEngine e;
+            e.prepare (44100.0);
+            e.setSample (&data);
+            SamplerEngine::Settings st;
+            st.playThrough = false;
+            st.attackMs = 0.3f;
+            e.setSettings (st);
+            juce::AudioBuffer<float> out (1, frames);
+            out.clear();
+            e.startVoice (1, 0, { 10000, 20000 }, np);
+            e.render (out, 0, frames);
+            return out;
+        };
+
+        SamplerEngine::NoteParams fwd;
+        auto o = play (fwd, 2000);
+        check (std::abs (o.getSample (0, 1000) - 11000.0f / 40000.0f) < 0.002f, "forward reads from the slice start");
+
+        SamplerEngine::NoteParams rev;
+        rev.reverse = true;
+        o = play (rev, 2000);
+        check (o.getSample (0, 1000) > 0.47f && o.getSample (0, 1000) < 0.5f && o.getSample (0, 1500) < o.getSample (0, 1000),
+               "reverse reads from the slice end, backwards");
+
+        SamplerEngine::NoteParams off;
+        off.startOffset = 0.5f;
+        o = play (off, 2000);
+        check (std::abs (o.getSample (0, 1000) - 16000.0f / 40000.0f) < 0.002f, "start offset 50% starts in the middle of the slice");
+
+        SamplerEngine::NoteParams stut;
+        stut.loopSamples = 400;
+        o = play (stut, 3000);
+        check (std::abs (o.getSample (0, 1200) - o.getSample (0, 2000)) < 1.0e-3f && o.getSample (0, 2000) < 0.262f,
+               "stutter loops the first 400 samples");
+
+        SamplerEngine::NoteParams env;
+        env.decayMs = 10.0f;
+        env.sustain = 0.5f;
+        env.gain = 0.5f;
+        o = play (env, 3000);
+        const float expected = 0.5f * 0.5f * (10000.0f + 2500.0f) / 40000.0f;
+        check (std::abs (o.getSample (0, 2500) - expected) < 0.002f, "slice gain and decay/sustain shape the level");
+    }
+
+    std::cout << "Slice settings, host controllers, song, WAV export" << std::endl;
+    {
+        std::vector<int> hits3;
+        const auto loop3 = writeTestLoop (hits3);
+        FakePlayHead head;
+        head.bpm = 120.0;
+
+        SlagalicaProcessor fp;
+        fp.setPlayConfigDetails (0, 2, 44100.0, 512);
+        fp.prepareToPlay (44100.0, 512);
+        fp.setPlayHead (&head);
+        juce::String err;
+        fp.loadFile (loop3, err);
+        setParam (fp, "chopMode", SlagalicaProcessor::chopTransient);
+        fp.rechop();
+        setParam (fp, "playThru", 0.0f);   // each test note ends at its slice end
+        renderSeconds (fp, 0.1);
+
+        auto noteOn = [] (int note, std::initializer_list<std::pair<int, int>> ccs = {})
+        {
+            juce::MidiBuffer m;
+            for (auto [cc, v] : ccs)
+                m.addEvent (juce::MidiMessage::controllerEvent (1, cc, v), 0);
+            m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 127), 1);
+            return m;
+        };
+
+        const float normal = renderSeconds (fp, 0.2, noteOn (36));
+        renderSeconds (fp, 0.5);
+        check (renderSeconds (fp, 0.2, noteOn (36, { { PatternTools::ccProbability, 0 } })) < 1.0e-6f,
+               "host CC103 = 0: the note is skipped");
+        renderSeconds (fp, 0.5, noteOn (36, { { PatternTools::ccProbability, 127 } }));
+        renderSeconds (fp, 0.5);
+
+        {
+            juce::AudioBuffer<float> buf (2, 512);
+            auto m = noteOn (36, { { PatternTools::ccReverse, 127 } });
+            fp.processBlock (buf, m);
+            const auto range = fp.getCurrent()->sliceRange (0);
+            check (fp.getPlayheadSample() > range.getStart() + range.getLength() * 0.5, "host CC102 = 127: the slice plays backwards");
+            juce::MidiBuffer reset;
+            reset.addEvent (juce::MidiMessage::controllerEvent (1, PatternTools::ccReverse, 0), 0);
+            fp.processBlock (buf, reset);
+            renderSeconds (fp, 0.5);
+        }
+
+        SliceSettings ss;
+        ss.gainDb = -12.0f;
+        ss.pitch = 3;
+        ss.reverse = true;
+        fp.setSliceSettings (0, ss);
+        const float quieter = renderSeconds (fp, 0.2, noteOn (36));
+        renderSeconds (fp, 0.5);
+        check (quieter < normal * 0.5f && quieter > 0.0f, "slice gain -12 dB makes slice 1 quieter");
+
+        // Song: A (1 bar) + B (2 bars) + A.
+        setParam (fp, "bars", 0);
+        waitForStretch (fp);
+        fp.randomize();
+        fp.storeSlot (0);
+        const auto patternA = fp.getCurrent()->pattern;
+        setParam (fp, "bars", 1);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        fp.randomize();
+        fp.storeSlot (1);
+        fp.setSongChain ("a b a x");
+        fp.setSongMode (true);
+        const auto song = fp.getCurrent()->playPattern();
+        check (fp.getSongChain() == "ABA" && song.bars == 4 && fp.getCurrent()->songActive, "song ABA = 1 + 2 + 1 bars");
+        bool tailIsA = true;
+        int countA = 0;
+        for (const auto& n : song.notes)
+            if (n.startBeat >= 12.0 - 1.0e-9)
+                ++countA;
+        tailIsA = countA == (int) patternA.notes.size();
+        check (tailIsA, "the song ends with pattern A again");
+
+        fp.setPreviewing (true);
+        renderSeconds (fp, 2.6);   // 120 BPM: 1 bar = 2 s, so we are in B
+        check (fp.getSongPosition().startsWith ("B 2/3"), "song position shows part B (" + fp.getSongPosition() + ")");
+        fp.setPreviewing (false);
+        renderSeconds (fp, 0.5);
+
+        {
+            const auto midiFile = fp.writeTempMidiFile();
+            juce::MidiFile mf;
+            juce::FileInputStream in (midiFile);
+            mf.readFrom (in);
+            mf.convertTimestampTicksToSeconds();
+            check (midiFile.getFileName().contains ("song_ABA") && mf.getLastTimestamp() > 7.9, "DRAG MIDI in song mode exports the whole song (8 s)");
+            midiFile.deleteFile();
+        }
+
+        // WAV export of the song: 4 bars at 120 BPM = 8 s.
+        const auto audio = fp.renderPatternAudio (44100.0);
+        check (std::abs (audio.getNumSamples() - 8 * 44100) <= 1 && audio.getMagnitude (0, audio.getNumSamples()) > 0.05f,
+               "WAV render: 8.0 s loop with sound");
+        const auto wavFile = fp.writeTempWavFile();
+        {
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (wavFile));
+            check (reader != nullptr && std::abs ((int) reader->lengthInSamples - 8 * 44100) <= 1 && reader->numChannels == 2,
+                   "DRAG WAV writes a stereo WAV file");
+        }
+        wavFile.deleteFile();
+
+        fp.setSongMode (false);
+        check (fp.getCurrent()->playPattern() == fp.getCurrent()->pattern, "song off: back to the current pattern");
+        fp.setSongMode (true);
+
+        // Everything is saved with the project.
+        juce::MemoryBlock state;
+        fp.getStateInformation (state);
+        SlagalicaProcessor copy;
+        copy.setStateInformation (state.getData(), (int) state.getSize());
+        const auto cs = copy.getSliceSettings (0);
+        check (std::abs (cs.gainDb + 12.0f) < 0.01f && cs.pitch == 3 && cs.reverse, "slice settings restored");
+        check (copy.isSongMode() && copy.getSongChain() == "ABA" && copy.getCurrent()->song.bars == 4, "song restored");
+
+        fp.resetAllSliceSettings();
+        check (fp.getSliceSettings (0).isDefault(), "reset all slice settings");
+
+        fp.setPlayHead (nullptr);
+        loop3.deleteFile();
+    }
+
     std::cout << "State" << std::endl;
     {
         juce::MemoryBlock state;
@@ -752,6 +1022,16 @@ int main (int argc, char** argv)
     if (argc > 1)
     {
         std::cout << "Screenshot" << std::endl;
+        setParam (proc, "reverse", 20.0f);
+        setParam (proc, "probability", 25.0f);
+        setParam (proc, "stutter", 12.0f);
+        setParam (proc, "offset", 12.0f);
+        setParam (proc, "scale", 2.0f);
+        proc.randomize();
+        SliceSettings look;
+        look.reverse = true;
+        look.pitch = -5;
+        proc.setSliceSettings (2, look);
         proc.setPreviewing (true);
         renderSeconds (proc, 0.7);
 
@@ -767,6 +1047,25 @@ int main (int argc, char** argv)
         check (png.writeImageToStream (image, stream), "screenshot written to " + out.getFullPathName());
         editor.reset();
         proc.setPreviewing (false);
+
+        if (argc > 3)
+        {
+            SlagalicaLookAndFeel lnf;
+            SliceEditor sliceEditor (proc, 2);
+            sliceEditor.setLookAndFeel (&lnf);
+            sliceEditor.sendLookAndFeelChange();
+            juce::Image img (juce::Image::ARGB, sliceEditor.getWidth(), sliceEditor.getHeight(), true);
+            {
+                juce::Graphics g (img);
+                g.fillAll (Colours::display);
+                sliceEditor.paintEntireComponent (g, true);
+            }
+            const juce::File out3 { juce::String (argv[3]) };
+            out3.deleteFile();
+            juce::FileOutputStream stream3 (out3);
+            check (png.writeImageToStream (img, stream3), "slice editor screenshot written");
+            sliceEditor.setLookAndFeel (nullptr);
+        }
 
         if (argc > 2)
         {

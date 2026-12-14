@@ -25,6 +25,13 @@ prebacuje u DAW kao MIDI.
    - `SWING` – pomiče svaki drugi korak mreže kasnije (100 % = triola), primjenjuje se na preview i MIDI izvoz
    - `HUMAN` – nasumična jačina (velocity) nota
    - `RATCHET` – šansa da nota postane brzi roll od 2–4 udarca
+   - `REVERSE` – šansa da nota svira slice unatrag
+   - `PROB` – koliki dio nota svira samo ponekad (30–80 % šanse svaki put kad loop dođe do njih), pa pattern živi
+   - `OFFSET` – šansa da nota krene od nasumičnog mjesta unutar slicea
+   - `STUTTER` – šansa za stutter: početak slicea se brzo ponavlja (1/32, 1/64 ili 1/128)
+   - `SCALE` – promjene pitcha ostaju u ljestvici (Major, Minor, Dorian, Pentatonic, Blues…), u odnosu na ton samplea.
+     Ctrl+kotačić u piano rollu tada skače po tonovima ljestvice.
+   - `POLY` – polimetrija: figura od 3, 5, 7… koraka ponavlja se preko taktova (ljubičaste isprekidane crte u piano rollu)
 4. **VARIATION** (ili tipka `V`) – mijenja samo dio postojećeg patterna; koliki dio određuje `AMOUNT`.
    - **Zaključavanje:** klik na traku s brojevima taktova iznad piano rolla (ili Ctrl+klik u mreži)
      zaključava korak. Zaključani korak zadržava notu ili pauzu kod RANDOMIZE i VARIATION. `UNLOCK` otključava sve.
@@ -33,12 +40,17 @@ prebacuje u DAW kao MIDI.
      Shift+klik prepisuje, desni klik otvara izbornik. Memorija se sprema u projekt.
 5. **PREVIEW** (ili `Space`) – preslušaj pattern. Kad DAW svira, preview prati tempo i poziciju DAW-a.
 6. **DRAG MIDI** – povuci taj okvir na MIDI/instrument traku u DAW-u. `SAVE MIDI` sprema `.mid` datoteku.
+   **DRAG WAV** – povuci gotov zvuk (renderirani loop, bez prekida na kraju) na audio traku. Desni klik = spremi `.wav`.
+7. **SONG** – upiši redoslijed memorija (npr. `AABA` ili `ABACABAD`, do 32 slova) i uključi `SONG`:
+   PREVIEW, DRAG MIDI i DRAG WAV tada koriste cijelu pjesmu. Pored polja se vidi koji dio trenutno svira (npr. `B 2/4`).
 
 Pattern se može i ručno urediti u piano rollu:
 - klik na prazno polje doda notu (povuci udesno da bude dulja), klik na notu je obriše, povlačenje je pomiče
 - rubovi note (dvosmjerna strelica) produžuju ili skraćuju notu
 - kotačić miša = horizontalni zoom, Shift+kotačić = vertikalni zoom, desni klik na traku taktova = reset zooma
-- Ctrl+kotačić iznad note mijenja pitch, desni klik na notu vraća pitch na 0
+- Ctrl+kotačić iznad note mijenja pitch
+- desni klik na notu: Reverse, Probability, Start offset, Stutter, pitch na 0, brisanje.
+  Na noti se vidi: žuta strelica ◄ = reverse, `60%` = probability, žuta crtica = offset, crtice pri dnu = stutter
 
 `CLEAR` isprazni piano roll: u Equal modu ostaje odabrani broj redova (sliceova), a Lazy i Transient
 se vraćaju na 8 jednakih dijelova (8 praznih redova). Ctrl+Z vraća obrisani pattern.
@@ -60,6 +72,12 @@ Info traka prikazuje originalni tempo sample-a, tempo DAW-a i omjer (npr. `1 BAR
 Najbolje zvuči između x0.75 i x1.5; izvan toga info postaje ružičast – probaj drugi broj taktova.
 Obrada ide u pozadini (`PROCESSING...`), pa plugin ne zastajkuje.
 
+## Postavke slicea
+
+Desni klik na slice u waveformu → **Postavke slicea**: `GAIN`, `PITCH`, `REVERSE` i envelope `ATTACK / DECAY / SUSTAIN / RELEASE`
+samo za taj slice (ATTACK i RELEASE prate globalne knobove dok ih ne promijeniš). Slice s vlastitim postavkama
+dobije oznaku pri dnu waveforma (npr. `REV -5 ENV`). `RESET` vraća zadano.
+
 ## MIDI mapiranje
 
 - Slice 1 svira na noti `ROOT` (zadano **C1**, MIDI nota 36), slice 2 na C#1 i tako dalje kromatski prema gore.
@@ -69,6 +87,9 @@ Obrada ide u pozadini (`PROCESSING...`), pa plugin ne zastajkuje.
 - `1-SHOT` – duljina note se ignorira: zvuk svira do kraja slicea (s `THRU` do kraja samplea). Isključeno = zvuk traje koliko i nota.
 - `MONO` – svaka nova nota odmah prekida prethodnu (jedan glas, klasično za breakove). Razlika se čuje samo kad se zvukovi
   preklapaju, npr. s `1-SHOT` + `THRU` ili dugim `RELEASE`.
+- Reverse, probability, offset i stutter note izvoze se kao MIDI kontroleri prije svake note:
+  **CC102** reverse (127 = da), **CC103** probability (0–127), **CC104** start offset, **CC105** stutter (0–3).
+  Slagalica ih čita iz DAW-a, pa MIDI clip svira isto kao preview (probability se baca svaki put iznova).
 - Sample (do 2 minute) sprema se unutar projekta, pa se projekt otvara i kad se originalna datoteka premjesti.
 
 ## Instalacija (Windows)
@@ -99,6 +120,6 @@ Testovi: `cmake -B build -DSLAGALICA_BUILD_TESTS=ON`, zatim build i pokretanje `
 | `Source/TimeStretch.*` | time stretch: Beats (transijenti + WSOLA), Tonal (Signalsmith), Re-Pitch |
 | `Source/Pattern.*` | generator patterna i MIDI izvoz |
 | `Source/SamplerEngine.*` | reprodukcija sliceova (envelope, pitch, polifonija) |
-| `Source/UI/*` | waveform, piano roll, drag MIDI, izgled |
+| `Source/UI/*` | waveform, piano roll, postavke slicea, drag MIDI / WAV, izgled |
 
 Efekti (filter, chorus, delay, reverb…) dolaze u sljedećoj fazi.

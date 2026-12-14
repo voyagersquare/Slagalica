@@ -1,4 +1,5 @@
 #include "WaveformView.h"
+#include "SliceEditor.h"
 #include "SlagalicaLookAndFeel.h"
 
 namespace
@@ -237,6 +238,24 @@ void WaveformView::paint (juce::Graphics& g)
         g.setColour (neon);
         g.fillPath (flag);
 
+        // Slices with their own settings get a short tag at the bottom.
+        const auto ss = snap->settingsFor (i);
+        if (! ss.isDefault() && nextX - x > 20.0f)
+        {
+            juce::StringArray tags;
+            if (ss.reverse) tags.add ("REV");
+            if (ss.pitch != 0) tags.add ((ss.pitch > 0 ? "+" : "") + juce::String (ss.pitch));
+            if (std::abs (ss.gainDb) >= 0.05f) tags.add (juce::String (ss.gainDb, 1) + "dB");
+            if (ss.attackMs >= 0.0f || ss.decayMs > 0.0f || ss.sustain < 0.999f || ss.releaseMs >= 0.0f) tags.add ("ENV");
+
+            auto tagArea = juce::Rectangle<float> (x + 3.0f, (float) getHeight() - 16.0f, nextX - x - 6.0f, 14.0f);
+            g.setColour (Colours::magenta.withAlpha (0.25f));
+            g.fillRect (tagArea);
+            g.setColour (Colours::magenta);
+            g.setFont (LF::monoFont (10.0f, true));
+            g.drawText (tags.joinIntoString (" "), tagArea.reduced (3.0f, 0.0f), juce::Justification::centredLeft, true);
+        }
+
         if (nextX - x > 16.0f)
         {
             g.setColour (i == playingSlice ? Colours::magenta : Colours::text);
@@ -284,14 +303,32 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
         else
         {
             juce::PopupMenu menu;
+            const int position = xToSample ((float) e.x);
+            const int slice = sliceAt (position);
+            if (slice >= 0)
+            {
+                menu.addItem (3, "Postavke slicea " + juce::String (slice + 1).paddedLeft ('0', 2) + " (gain, pitch, reverse, ADSR)...");
+                menu.addSeparator();
+            }
             menu.addItem (1, "Dodaj marker ovdje");
             menu.addItem (2, "Isprazni piano roll (CLEAR)");
-            const int position = xToSample ((float) e.x);
+            menu.addItem (4, "Resetiraj postavke svih sliceova");
+
+            const auto range = slice >= 0 ? snap->sliceRange (slice) : juce::Range<int>();
+            const auto sliceArea = juce::Rectangle<float>::leftTopRightBottom (sampleToX (range.getStart()), 0.0f,
+                                                                               sampleToX (range.getEnd()), (float) getHeight())
+                                       .toNearestInt();
+            juce::Component::SafePointer<WaveformView> safeThis (this);
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                                [this, position] (int result)
+                                [safeThis, position, slice, sliceArea] (int result)
                                 {
-                                    if (result == 1) processor.addMarker (position);
-                                    if (result == 2) processor.clearPatternAndSlices();
+                                    if (safeThis == nullptr)
+                                        return;
+                                    auto& proc = safeThis->processor;
+                                    if (result == 1) proc.addMarker (position);
+                                    if (result == 2) proc.clearPatternAndSlices();
+                                    if (result == 4) proc.resetAllSliceSettings();
+                                    if (result == 3) SliceEditor::show (proc, slice, *safeThis, sliceArea);
                                 });
         }
         return;

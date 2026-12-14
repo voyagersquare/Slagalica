@@ -119,6 +119,25 @@ public:
     bool exportMidi (const juce::File& file) const;
     juce::File writeTempMidiFile() const;
 
+    // Audio export: the pattern (or song) rendered to a seamless loop.
+    juce::AudioBuffer<float> renderPatternAudio (double sampleRate) const;
+    bool exportWav (const juce::File& file) const;
+    juce::File writeTempWavFile() const;
+
+    // Per-slice sound settings.
+    SliceSettings getSliceSettings (int slice) const { return current->settingsFor (slice); }
+    void setSliceSettings (int slice, const SliceSettings& settings);
+    void resetAllSliceSettings();
+
+    // Song mode: memory slots played in the order of the chain, e.g. "AABA".
+    void setSongMode (bool shouldBeOn);
+    bool isSongMode() const { return songMode; }
+    void setSongChain (const juce::String& chain);
+    juce::String getSongChain() const { return songChain; }
+    juce::String getSongPosition() const;   // e.g. "B 2/4" while the preview plays a song
+
+    int getScale() const;
+
     static juce::String noteName (int midiNote);
 
 private:
@@ -135,6 +154,8 @@ private:
     void applyPattern (const Pattern& pattern, bool addToHistory);
     void pushHistory (const Pattern& pattern);
     void resizeLocks (int numSteps);
+    void rebuildSong();
+    SamplerEngine::Settings engineSettings() const;
 
     void applyStretchResult (std::shared_ptr<juce::AudioBuffer<float>> result, const juce::AudioBuffer<float>* source,
                              std::shared_ptr<const juce::AudioBuffer<float>> sourceOwner, int mode, double ratio);
@@ -184,6 +205,15 @@ private:
     std::atomic<double> hostBpm { 120.0 };
     float currentBend = 0.0f;   // -1..1
 
+    // Per-note controllers from the DAW (see PatternTools::Controllers).
+    bool hostReverse = false;
+    float hostProbability = 1.0f, hostOffset = 0.0f;
+    int hostStutter = 0;
+    juce::Random audioRandom;
+
+    bool songMode = false;
+    juce::String songChain { "AB" };
+
     // Time stretch runs on a background thread.
     juce::ThreadPool stretchPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("Slagalica stretch") };
     std::atomic<int> stretchGeneration { 0 };
@@ -192,7 +222,7 @@ private:
     double lastStretchBpm = 0.0, pendingBpm = 0.0;
 
     // Last chop / grid settings, to notice changes.
-    int lastChopMode = -1, lastSlicesIndex = -1, lastBarsIndex = -1, lastGridIndex = -1;
+    int lastChopMode = -1, lastSlicesIndex = -1, lastBarsIndex = -1, lastGridIndex = -1, lastCycleIndex = -1;
     float lastSensitivity = -1.0f;
 
     std::atomic<float>* pChopMode = nullptr;
@@ -219,6 +249,12 @@ private:
     std::atomic<float>* pMono = nullptr;
     std::atomic<float>* pOneShot = nullptr;
     std::atomic<float>* pPlayThru = nullptr;
+    std::atomic<float>* pReverse = nullptr;
+    std::atomic<float>* pProbability = nullptr;
+    std::atomic<float>* pOffset = nullptr;
+    std::atomic<float>* pStutter = nullptr;
+    std::atomic<float>* pScale = nullptr;
+    std::atomic<float>* pCycle = nullptr;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (SlagalicaProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaProcessor)

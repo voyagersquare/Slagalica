@@ -50,7 +50,7 @@ class MainView : public juce::Component,
 {
 public:
     static constexpr int designWidth = 1360;
-    static constexpr int designHeight = 916;
+    static constexpr int designHeight = 940;
 
     explicit MainView (SlagalicaProcessor& p);
     ~MainView() override;
@@ -95,6 +95,7 @@ private:
     void loadFile (const juce::File& file);
     void openLoadDialog();
     void openSaveMidiDialog();
+    void openSaveWavDialog();
     void togglePlaySample();
 
     SlagalicaProcessor& processor;
@@ -102,7 +103,7 @@ private:
     // Header
     juce::TextButton loadButton, previewButton, saveMidiButton;
     juce::Label fileLabel, infoLabel;
-    DragMidiButton dragButton;
+    DragMidiButton dragButton, dragWavButton;
 
     // Sample
     WaveformView waveform;
@@ -120,14 +121,16 @@ private:
     juce::TextButton playSampleButton, tapButton, clearButton;
 
     // Pattern
-    Choice bars, grid;
-    Knob density, repeat, pitchChance, pitchRange, gate, swing, humanize, ratchet;
+    Choice bars, grid, scale, cycle;
+    Knob density, repeat, pitchChance, pitchRange, gate, swing, humanize, ratchet, reverse, probability, offset, stutter;
 
     // Pattern toolbar (above the piano roll)
     juce::TextButton randomizeButton, variateButton, undoButton, redoButton, unlockButton;
     juce::Slider variationAmount { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     std::unique_ptr<SliderAttachment> variationAttachment;
-    juce::Label historyLabel, memoryLabel;
+    juce::Label historyLabel, memoryLabel, songLabel;
+    juce::TextButton songButton;
+    juce::TextEditor songChain;
     std::array<SlotButton, SlagalicaProcessor::numSlots> slotButtons;
     void showSlotMenu (int slot);
 
@@ -141,6 +144,7 @@ private:
     PianoRoll pianoRoll;
 
     ScanlineOverlay scanlines;
+    juce::Rectangle<int> sliceHintArea;
     juce::Rectangle<int> headerArea, samplePanel, chopPanel, patternPanel, samplerPanel, rollPanel, toolbarArea;
     std::unique_ptr<juce::FileChooser> chooser;
     bool playingSample = false;
