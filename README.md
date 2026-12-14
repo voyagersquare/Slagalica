@@ -31,6 +31,10 @@ prebacuje u DAW kao MIDI.
    - `STUTTER` – šansa za stutter: početak slicea se brzo ponavlja (1/32, 1/64 ili 1/128)
    - `SCALE` – promjene pitcha ostaju u ljestvici (Major, Minor, Dorian, Pentatonic, Blues…), u odnosu na ton samplea.
      Ctrl+kotačić u piano rollu tada skače po tonovima ljestvice.
+   - `SAMPLE KEY` i `SONG KEY` – tonalitet samplea i tonalitet pjesme. Kad se razlikuju, cijeli sample se transponira
+     u tonalitet pjesme najkraćim putem (najviše ±6 polutonova, npr. C → A = -3), a `SCALE` tada vrijedi za SONG KEY.
+     `AUTO` prepozna tonalitet samplea iz zvuka (kromagram + Krumhansl-Schmuckler profili dura i mola) i postavi
+     SAMPLE KEY; ako je SCALE bio Chromatic, postavi ga na Major ili Minor. Za bubnjeve to nema smisla, za melodije da.
    - `POLY` – polimetrija: figura od 3, 5, 7… koraka ponavlja se preko taktova (ljubičaste isprekidane crte u piano rollu)
    - **Knobovi rade uživo:** svi knobovi u PATTERN panelu (osim BARS, GRID i POLY) mijenjaju **postojeći** pattern
      dok svira, bez novog RANDOMIZE. Svaka nota pri nastanku dobije svoje fiksne "kockice", pa npr. `STUTTER`

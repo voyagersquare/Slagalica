@@ -60,6 +60,8 @@ SlagalicaProcessor::SlagalicaProcessor()
     pStutter     = apvts.getRawParameterValue ("stutter");
     pScale       = apvts.getRawParameterValue ("scale");
     pCycle       = apvts.getRawParameterValue ("cycle");
+    pSampleKey   = apvts.getRawParameterValue ("sampleKey");
+    pSongKey     = apvts.getRawParameterValue ("songKey");
 
     publish (std::make_shared<Snapshot>());
     rememberChopSettings();
@@ -116,6 +118,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLa
                                                        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "scale", 1 }, "Scale", PatternTools::scaleNames(), 0));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "cycle", 1 }, "Polymeter", PatternTools::cycleNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "sampleKey", 1 }, "Sample Key", KeyDetect::keyNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "songKey", 1 }, "Song Key", KeyDetect::keyNames(), 0));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "variation", 1 }, "Variation",
                                                        NormalisableRange<float> (1.0f, 100.0f, 1.0f), 25.0f, percent));
 
@@ -152,6 +156,34 @@ int SlagalicaProcessor::getRootNote() const   { return juce::jlimit (0, 127, (in
 int SlagalicaProcessor::getBendRange() const  { return juce::jlimit (1, 48, (int) pBendRange->load()); }
 int SlagalicaProcessor::getChopMode() const   { return juce::jlimit (0, 2, (int) pChopMode->load()); }
 int SlagalicaProcessor::getScale() const      { return (int) pScale->load(); }
+
+int SlagalicaProcessor::getKeyTranspose() const
+{
+    const int up = ((((int) pSongKey->load() - (int) pSampleKey->load()) % 12) + 12) % 12;
+    return up >= 6 ? up - 12 : up;   // C -> A is -3, not +9
+}
+
+KeyDetect::Result SlagalicaProcessor::detectSampleKey()
+{
+    lastDetectedKey = {};
+    const auto sample = current->sample;
+    if (sample == nullptr)
+        return lastDetectedKey;
+
+    lastDetectedKey = KeyDetect::detect (sample->getOriginal(), sample->sampleRate);
+    if (! lastDetectedKey.valid)
+        return lastDetectedKey;
+
+    if (auto* p = apvts.getParameter ("sampleKey"))
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) lastDetectedKey.tonic));
+
+    if (getScale() == 0)
+        if (auto* p = apvts.getParameter ("scale"))
+            p->setValueNotifyingHost (p->convertTo0to1 (lastDetectedKey.minor ? 2.0f : 1.0f));
+
+    sendChangeMessage();
+    return lastDetectedKey;
+}
 
 SamplerEngine::Settings SlagalicaProcessor::engineSettings() const
 {
@@ -370,8 +402,10 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     wasPreviewing = previewNow;
 
     // Render, handling host MIDI and preview events sample-accurately.
+    const float keyTranspose = (float) getKeyTranspose();
     auto handleNoteOn = [&] (int note, float semitones, float velocity, bool reverse, float probability, float offset, int stutter)
     {
+        semitones += keyTranspose;
         const int slice = note - rootNote;
         if (slice < 0 || slice >= snap.numSlices())
             return;
@@ -1573,7 +1607,7 @@ juce::AudioBuffer<float> SlagalicaProcessor::renderPatternAudio (double sampleRa
             continue;
 
         e.startVoice (noteNumber, slice, snap->sliceRange (slice),
-                      makeNoteParams (*snap, slice, (float) juce::jlimit (-bendRange, bendRange, ev.note->pitch),
+                      makeNoteParams (*snap, slice, (float) (juce::jlimit (-bendRange, bendRange, ev.note->pitch) + getKeyTranspose()),
                                       ev.velocity / 127.0f, ev.note->reverse, ev.note->startOffset, ev.note->stutter, bpm));
     }
 

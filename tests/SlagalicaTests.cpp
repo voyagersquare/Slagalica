@@ -6,6 +6,7 @@
 #include "SamplerEngine.h"
 #include "UI/PianoRoll.h"
 #include "UI/SliceEditor.h"
+#include "KeyDetect.h"
 #include "UI/SlagalicaLookAndFeel.h"
 #include <iostream>
 #include <set>
@@ -777,6 +778,66 @@ int main (int argc, char** argv)
                "undo brings back the pattern and the STUTTER knob");
         juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
         check (proc.getCurrent()->pattern == before, "undo does not re-apply the knobs");
+    }
+
+    std::cout << "Keys (SAMPLE KEY / SONG KEY / AUTO)" << std::endl;
+    {
+        // Chords as summed sines, the tonic a little louder.
+        auto chord = [] (std::initializer_list<std::pair<double, float>> tones)
+        {
+            juce::AudioBuffer<float> b (1, 44100 * 3);
+            b.clear();
+            for (auto [f, a] : tones)
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                    b.addSample (0, i, a * (float) std::sin (juce::MathConstants<double>::twoPi * f * i / 44100.0));
+            return b;
+        };
+
+        const auto am = KeyDetect::detect (chord ({ { 220.0, 0.5f }, { 261.63, 0.3f }, { 329.63, 0.3f }, { 440.0, 0.3f }, { 293.66, 0.1f } }), 44100.0);
+        check (am.valid && am.tonic == 9 && am.minor, "AUTO: A minor chord -> Am (" + KeyDetect::keyNames()[am.tonic] + (am.minor ? "m" : "") + ")");
+        const auto c = KeyDetect::detect (chord ({ { 261.63, 0.5f }, { 329.63, 0.3f }, { 392.0, 0.3f }, { 523.25, 0.3f }, { 349.23, 0.1f } }), 44100.0);
+        check (c.valid && c.tonic == 0 && ! c.minor, "AUTO: C major chord -> C (" + KeyDetect::keyNames()[c.tonic] + (c.minor ? "m" : "") + ")");
+
+        SlagalicaProcessor kp;
+        kp.setPlayConfigDetails (0, 2, 44100.0, 512);
+        kp.prepareToPlay (44100.0, 512);
+        auto transposeFor = [&kp] (int sampleKey, int songKey)
+        {
+            setParam (kp, "sampleKey", (float) sampleKey);
+            setParam (kp, "songKey", (float) songKey);
+            return kp.getKeyTranspose();
+        };
+        check (transposeFor (0, 9) == -3 && transposeFor (0, 6) == -6 && transposeFor (0, 7) == -5
+                   && transposeFor (2, 0) == -2 && transposeFor (9, 0) == 3 && transposeFor (4, 4) == 0,
+               "transpose takes the nearest way (C->A -3, C->G -5, A->C +3)");
+
+        const auto sine = writeSine (440.0);
+        juce::String err;
+        kp.loadFile (sine, err);
+        setParam (kp, "playThru", 0.0f);
+
+        auto speedAfterNote = [&kp]
+        {
+            renderSeconds (kp, 0.3);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer m;
+            m.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 127), 0);
+            kp.processBlock (buf, m);
+            return (kp.getPlayheadSample() - kp.getCurrent()->sliceRange (0).getStart()) / 512.0;
+        };
+        transposeFor (0, 0);
+        const double plain = speedAfterNote();
+        transposeFor (0, 2);   // C -> D: +2
+        const double up = speedAfterNote();
+        check (std::abs (up / plain - std::pow (2.0, 2.0 / 12.0)) < 0.01, "SONG KEY D with SAMPLE KEY C plays 2 semitones up");
+
+        transposeFor (0, 0);
+        setParam (kp, "scale", 0.0f);
+        const auto found = kp.detectSampleKey();
+        check (found.valid && found.tonic == 9 && (int) kp.apvts.getRawParameterValue ("sampleKey")->load() == 9
+                   && (int) kp.apvts.getRawParameterValue ("scale")->load() != 0,
+               "AUTO on a 440 Hz sample sets SAMPLE KEY to A and a scale");
+        sine.deleteFile();
     }
 
     std::cout << "Engine: reverse / offset / stutter / slice ADSR" << std::endl;

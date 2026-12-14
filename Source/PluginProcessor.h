@@ -6,6 +6,7 @@
 #include "SamplerEngine.h"
 #include "Slicer.h"
 #include "TimeStretch.h"
+#include "KeyDetect.h"
 
 class SlagalicaProcessor : public juce::AudioProcessor,
                            public juce::ChangeBroadcaster,
@@ -140,6 +141,12 @@ public:
 
     int getScale() const;
 
+    // Keys: the whole sample is moved from SAMPLE KEY to SONG KEY (nearest way, -6..+5 semitones).
+    int getKeyTranspose() const;
+    // Finds the sample's key and sets SAMPLE KEY (and SCALE to Major / Minor if it was Chromatic).
+    KeyDetect::Result detectSampleKey();
+    KeyDetect::Result getLastDetectedKey() const { return lastDetectedKey; }
+
     static juce::String noteName (int midiNote);
 
 private:
@@ -262,6 +269,9 @@ private:
     std::atomic<float>* pStutter = nullptr;
     std::atomic<float>* pScale = nullptr;
     std::atomic<float>* pCycle = nullptr;
+    std::atomic<float>* pSampleKey = nullptr;
+    std::atomic<float>* pSongKey = nullptr;
+    KeyDetect::Result lastDetectedKey;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (SlagalicaProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaProcessor)

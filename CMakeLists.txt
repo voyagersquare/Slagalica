@@ -52,6 +52,7 @@ target_sources(Slagalica PRIVATE
     Source/Pattern.cpp
     Source/SamplerEngine.cpp
     Source/TimeStretch.cpp
+    Source/KeyDetect.cpp
     Source/UI/SlagalicaLookAndFeel.cpp
     Source/UI/WaveformView.cpp
     Source/UI/SliceEditor.cpp
@@ -91,6 +92,7 @@ if(SLAGALICA_BUILD_TESTS)
         Source/Pattern.cpp
         Source/SamplerEngine.cpp
         Source/TimeStretch.cpp
+        Source/KeyDetect.cpp
         Source/UI/SlagalicaLookAndFeel.cpp
         Source/UI/WaveformView.cpp
         Source/UI/SliceEditor.cpp

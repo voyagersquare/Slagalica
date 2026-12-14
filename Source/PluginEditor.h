@@ -121,7 +121,9 @@ private:
     juce::TextButton playSampleButton, tapButton, clearButton;
 
     // Pattern
-    Choice bars, grid, scale, cycle;
+    Choice bars, grid, scale, cycle, sampleKey, songKey;
+    juce::TextButton keyAutoButton;
+    void updateKeyLabels();
     Knob density, repeat, pitchChance, pitchRange, gate, swing, humanize, ratchet, reverse, probability, offset, stutter;
 
     // Pattern toolbar (above the piano roll)

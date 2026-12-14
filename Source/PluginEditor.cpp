@@ -82,6 +82,16 @@ MainView::MainView (SlagalicaProcessor& p)
     setupKnob (offset, "offset", "OFFSET", "Sansa da nota krene od nasumicnog mjesta unutar slicea");
     setupKnob (stutter, "stutter", "STUTTER", "Sansa za stutter: kratki dio pocetka slicea se brzo ponavlja (1/32, 1/64, 1/128)");
     setupChoice (scale, "scale", "SCALE", "Ljestvica za PITCH: promjene pitcha ostaju u ljestvici (u odnosu na ton samplea)");
+    setupChoice (sampleKey, "sampleKey", "SAMPLE KEY", "Tonalitet samplea (osnovni ton). AUTO ga prepozna iz zvuka.");
+    setupChoice (songKey, "songKey", "SONG KEY", "Tonalitet pjesme. Sample se transponira iz SAMPLE KEY u SONG KEY, a SCALE vrijedi za SONG KEY.");
+    setupButton (keyAutoButton, "AUTO", "Prepoznaj tonalitet samplea iz zvuka (za melodijske sample)");
+    keyAutoButton.onClick = [this]
+    {
+        const auto key = processor.detectSampleKey();
+        if (! key.valid)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Slagalica", "Nema samplea ili u njemu nema tonova.");
+        updateKeyLabels();
+    };
     setupChoice (cycle, "cycle", "POLY", "Polimetrija: figura od N koraka se ponavlja preko taktova (npr. 3 ili 5 preko 4/4)");
 
     // Pattern toolbar
@@ -408,8 +418,19 @@ void MainView::resized()
         placeChoice (cycle, col1.removeFromTop (52));
 
         inner.removeFromLeft (8);
-        auto col2 = inner.removeFromLeft (112);
+        auto col2 = inner.removeFromLeft (126);
         placeChoice (scale, col2.removeFromTop (52));
+        col2.removeFromTop (14);
+        {
+            auto row = col2.removeFromTop (52);
+            sampleKey.label.setBounds (row.removeFromTop (18));
+            auto boxRow = row.removeFromTop (26);
+            keyAutoButton.setBounds (boxRow.removeFromRight (58));
+            boxRow.removeFromRight (4);
+            sampleKey.box.setBounds (boxRow);
+        }
+        col2.removeFromTop (14);
+        placeChoice (songKey, col2.removeFromTop (52));
 
         inner.removeFromLeft (4);
         auto row1 = inner.removeFromTop (inner.getHeight() / 2);
@@ -480,6 +501,24 @@ void MainView::resized()
     scanlines.setBounds (getLocalBounds());
 
     pianoRoll.updateLayout();
+}
+
+//==============================================================================
+void MainView::updateKeyLabels()
+{
+    const auto detected = processor.getLastDetectedKey();
+    const auto sampleText = detected.valid ? "SAMPLE KEY " + KeyDetect::keyNames()[detected.tonic] + (detected.minor ? "m" : "")
+                                           : juce::String ("SAMPLE KEY");
+    const int t = processor.getKeyTranspose();
+    const auto songText = t == 0 ? juce::String ("SONG KEY") : "SONG KEY " + juce::String (t > 0 ? "+" : "") + juce::String (t) + " st";
+
+    if (sampleKey.label.getText() != sampleText)
+        sampleKey.label.setText (sampleText, juce::dontSendNotification);
+    if (songKey.label.getText() != songText)
+    {
+        songKey.label.setText (songText, juce::dontSendNotification);
+        songKey.label.setColour (juce::Label::textColourId, t == 0 ? Colours::text.withAlpha (0.75f) : Colours::magenta);
+    }
 }
 
 //==============================================================================
@@ -577,6 +616,7 @@ void MainView::refreshAll()
     unlockButton.setEnabled (locks > 0);
 
     updateStretchInfo();
+    updateKeyLabels();
     waveform.refresh();
     pianoRoll.refresh();
     resized();   // the piano roll height depends on the number of slices
@@ -600,6 +640,7 @@ void MainView::timerCallback()
     waveform.updatePlayhead();
     pianoRoll.updatePlayhead();
     updateStretchInfo();
+    updateKeyLabels();
 
     {
         const auto pos = processor.getSongPosition();
