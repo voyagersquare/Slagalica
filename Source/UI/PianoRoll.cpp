@@ -263,7 +263,7 @@ void PianoRoll::paint (juce::Graphics& g)
         if (! r.intersects (visible))
             continue;
 
-        const bool isRoll = n.fixedLength && n.lengthBeats < pattern.stepBeats - 1.0e-9;
+        const bool isRoll = n.ratchet > 1 || (n.fixedLength && n.lengthBeats < pattern.stepBeats - 1.0e-9);
         const auto neon = n.pitch != 0 ? Colours::magenta : (isRoll ? Colours::violet : Colours::cyan);
         const float level = (0.45f + 0.55f * (n.velocity / 127.0f)) * (0.35f + 0.65f * n.probability);
         const bool active = n.slice == playingSlice;
@@ -322,6 +322,15 @@ void PianoRoll::paint (juce::Graphics& g)
             {
                 g.setColour (Colours::yellow);
                 g.fillRect (juce::Rectangle<float> (r.getX() + 2.0f, r.getY() + 2.0f, 2.0f, r.getHeight() - 4.0f));
+            }
+
+            if (n.ratchet > 1)
+            {
+                // Ratchet: the hits inside the note.
+                const float hitWidth = juce::jmin (r.getWidth(), beatToX (n.startBeat + pattern.stepBeats) - r.getX()) / (float) n.ratchet;
+                g.setColour (juce::Colours::white.withAlpha (0.75f));
+                for (int k = 1; k < n.ratchet; ++k)
+                    g.fillRect (juce::Rectangle<float> (r.getX() + k * hitWidth - 0.5f, r.getY() + 2.0f, 1.5f, r.getHeight() - 4.0f));
             }
 
             if (n.stutter > 0)
@@ -600,7 +609,7 @@ void PianoRoll::showNoteMenu (int noteIndex)
 {
     const auto n = editPattern.notes[(size_t) noteIndex];
 
-    juce::PopupMenu menu, prob, offset, stutter;
+    juce::PopupMenu menu, prob, offset, stutter, ratchet;
     for (int p : { 100, 80, 60, 40, 20 })
         prob.addItem (100 + p, juce::String (p) + " %", true, juce::roundToInt (n.probability * 100.0f) == p);
     for (int o : { 0, 25, 50, 75 })
@@ -609,13 +618,17 @@ void PianoRoll::showNoteMenu (int noteIndex)
     const auto names = PatternTools::stutterNames();
     for (int i = 0; i < names.size(); ++i)
         stutter.addItem (300 + i, names[i], true, n.stutter == i);
+    for (int k : { 0, 2, 3, 4 })
+        ratchet.addItem (400 + k, k == 0 ? juce::String ("Off") : juce::String (k) + " udarca", true, n.ratchet == k);
 
     menu.addSectionHeader ("NOTA: SLICE " + juce::String (n.slice + 1).paddedLeft ('0', 2));
     menu.addItem (1, "Reverse (unatrag)", true, n.reverse);
     menu.addSubMenu ("Probability (sansa)", prob);
     menu.addSubMenu ("Start offset", offset);
     menu.addSubMenu ("Stutter", stutter);
+    menu.addSubMenu ("Ratchet", ratchet);
     menu.addSeparator();
+    menu.addItem (5, "Prati knobove (ponisti rucne promjene)", n.live && n.manual != 0);
     menu.addItem (2, "Pitch na 0", n.pitch != 0);
     menu.addItem (3, "Ocisti efekte note", n.hasExpression());
     menu.addItem (4, "Obrisi notu");
@@ -628,17 +641,27 @@ void PianoRoll::showNoteMenu (int noteIndex)
                             if (safeThis == nullptr || result == 0)
                                 return;
 
+                            using N = PatternNote;
                             auto p = pattern;
                             auto& note = p.notes[(size_t) noteIndex];
-                            if (result == 1)                         note.reverse = ! note.reverse;
-                            else if (result == 2)                    note.pitch = 0;
-                            else if (result == 3)                    { note.reverse = false; note.probability = 1.0f; note.startOffset = 0.0f; note.stutter = 0; }
+                            // Whatever is set here by hand stays when the knobs move.
+                            if (result == 1)                         { note.reverse = ! note.reverse; note.manual |= N::manReverse; }
+                            else if (result == 2)                    { note.pitch = 0; note.manual |= N::manPitch; }
+                            else if (result == 3)
+                            {
+                                note.reverse = false; note.probability = 1.0f; note.startOffset = 0.0f; note.stutter = 0; note.ratchet = 0;
+                                note.manual |= N::manReverse | N::manProb | N::manOffset | N::manStutter | N::manRatchet;
+                            }
                             else if (result == 4)                    p.notes.erase (p.notes.begin() + noteIndex);
-                            else if (result >= 100 && result < 200)  note.probability = (float) (result - 100) / 100.0f;
-                            else if (result >= 200 && result < 300)  note.startOffset = (float) (result - 200) / 100.0f;
-                            else if (result >= 300)                  note.stutter = result - 300;
+                            else if (result == 5)                    note.manual = 0;
+                            else if (result >= 100 && result < 200)  { note.probability = (float) (result - 100) / 100.0f; note.manual |= N::manProb; }
+                            else if (result >= 200 && result < 300)  { note.startOffset = (float) (result - 200) / 100.0f; note.manual |= N::manOffset; }
+                            else if (result >= 300 && result < 400)  { note.stutter = result - 300; note.manual |= N::manStutter; }
+                            else if (result >= 400)                  { note.ratchet = result - 400; note.manual |= N::manRatchet; }
 
                             safeThis->processor.setPattern (p);
+                            if (result == 5)
+                                safeThis->processor.applyLiveKnobs();
                         });
 }
 
@@ -709,7 +732,10 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
     if (! dragMoved || std::abs (start - n.startBeat) > 1.0e-9 || slice != n.slice)
     {
         if (slice != n.slice)
+        {
             processor.auditionSlice (slice);
+            n.manual |= PatternNote::manSlice;   // moved to another slice by hand: REPEAT leaves it there
+        }
 
         n.startBeat = start;
         n.slice = slice;
@@ -754,6 +780,7 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
             const float amount = std::abs (wheel.deltaY) > 0.0f ? wheel.deltaY : wheel.deltaX;
             const int delta = amount > 0 ? 1 : (amount < 0 ? -1 : 0);
             const int scale = processor.getScale();
+            n.manual |= PatternNote::manPitch;
             if (delta != 0)
                 n.pitch = juce::jlimit (-range, range, scale > 0 ? PatternTools::stepInScale (n.pitch, delta, scale) : n.pitch + delta);
             processor.setPattern (pattern);

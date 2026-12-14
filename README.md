@@ -32,6 +32,11 @@ prebacuje u DAW kao MIDI.
    - `SCALE` – promjene pitcha ostaju u ljestvici (Major, Minor, Dorian, Pentatonic, Blues…), u odnosu na ton samplea.
      Ctrl+kotačić u piano rollu tada skače po tonovima ljestvice.
    - `POLY` – polimetrija: figura od 3, 5, 7… koraka ponavlja se preko taktova (ljubičaste isprekidane crte u piano rollu)
+   - **Knobovi rade uživo:** svi knobovi u PATTERN panelu (osim BARS, GRID i POLY) mijenjaju **postojeći** pattern
+     dok svira, bez novog RANDOMIZE. Svaka nota pri nastanku dobije svoje fiksne "kockice", pa npr. `STUTTER`
+     samo doda ili makne stutter na istim notama, a `DENSITY` dodaje ili skriva note. Kad knob vratiš, dobiješ točno
+     stari pattern. Ručno postavljene stvari (izbornik note, Ctrl+kotačić, pomicanje u drugi red) i zaključani
+     koraci ostaju. Promjena ide u povijest kad pustiš knob, a undo / memorija vraćaju i položaj knobova.
 4. **VARIATION** (ili tipka `V`) – mijenja samo dio postojećeg patterna; koliki dio određuje `AMOUNT`.
    - **Zaključavanje:** klik na traku s brojevima taktova iznad piano rolla (ili Ctrl+klik u mreži)
      zaključava korak. Zaključani korak zadržava notu ili pauzu kod RANDOMIZE i VARIATION. `UNLOCK` otključava sve.

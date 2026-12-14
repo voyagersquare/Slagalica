@@ -286,7 +286,7 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
 
     // Internal pattern preview, as note events with sample offsets.
-    struct PreviewEvent { int offset; bool isOn; int note; const PatternNote* src; };
+    struct PreviewEvent { int offset; bool isOn; int note; const PatternNote* src; int velocity; };
     std::array<PreviewEvent, 512> previewEvents;
     int numPreviewEvents = 0;
 
@@ -317,21 +317,24 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 if (note > 127)
                     continue;
 
-                auto addEvent = [&] (double beat, bool isOn)
+                PatternTools::forEachHit (n, step, [&] (double hitStart, double hitLength, int velocity)
                 {
-                    if (beat < from || beat >= to || numPreviewEvents >= (int) previewEvents.size())
-                        return;
+                    auto addEvent = [&] (double beat, bool isOn)
+                    {
+                        if (beat < from || beat >= to || numPreviewEvents >= (int) previewEvents.size())
+                            return;
 
-                    const int offset = juce::jlimit (0, numSamples - 1, (int) ((beat + shift - b0) / beatsPerSample));
-                    previewEvents[(size_t) numPreviewEvents++] = { offset, isOn, note, &n };
-                };
+                        const int offset = juce::jlimit (0, numSamples - 1, (int) ((beat + shift - b0) / beatsPerSample));
+                        previewEvents[(size_t) numPreviewEvents++] = { offset, isOn, note, &n, velocity };
+                    };
 
-                double end = PatternTools::swingBeat (juce::jmin (length, n.startBeat + n.lengthBeats), step, swing);
-                if (end >= length)
-                    end -= length;
+                    double end = PatternTools::swingBeat (juce::jmin (length, hitStart + hitLength), step, swing);
+                    if (end >= length)
+                        end -= length;
 
-                addEvent (PatternTools::swingBeat (n.startBeat, step, swing), true);
-                addEvent (end, false);
+                    addEvent (PatternTools::swingBeat (hitStart, step, swing), true);
+                    addEvent (end, false);
+                });
             }
         };
 
@@ -404,7 +407,7 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         {
             const auto& e = previewEvents[(size_t) previewIndex++];
             if (e.isOn)
-                handleNoteOn (e.note, (float) juce::jlimit (-bendRange, bendRange, e.src->pitch), e.src->velocity / 127.0f,
+                handleNoteOn (e.note, (float) juce::jlimit (-bendRange, bendRange, e.src->pitch), e.velocity / 127.0f,
                               e.src->reverse, e.src->probability, e.src->startOffset, e.src->stutter);
             else
                 engine.releaseTag (e.note);
@@ -529,6 +532,17 @@ void SlagalicaProcessor::timerCallback()
             applyPattern (empty, true);
         }
     }
+    else if (currentKnobValues() != lastLiveKnobs)
+    {
+        applyLiveKnobs();
+    }
+    else if (liveHistoryPending && ++liveQuietTicks >= 6)
+    {
+        // The knobs stopped moving: the result goes into the history (undo).
+        liveHistoryPending = false;
+        pushHistory (current->pattern);
+        sendChangeMessage();
+    }
 }
 
 void SlagalicaProcessor::rememberChopSettings()
@@ -539,6 +553,7 @@ void SlagalicaProcessor::rememberChopSettings()
     lastBarsIndex = (int) pBars->load();
     lastGridIndex = (int) pGrid->load();
     lastCycleIndex = (int) pCycle->load();
+    lastLiveKnobs = currentKnobValues();
 }
 
 int SlagalicaProcessor::minMarkerGap() const
@@ -556,6 +571,11 @@ void SlagalicaProcessor::remapPatternSlices (Snapshot& s) const
 
     for (auto& n : s.pattern.notes)
         n.slice = n.slice % count;
+
+    // Live notes spread over the new number of slices.
+    auto settings = currentGeneratorSettings();
+    settings.numSlices = count;
+    PatternTools::applySettings (s.pattern, settings, lockedSteps);
 }
 
 void SlagalicaProcessor::rechop (bool makePatternIfEmpty)
@@ -644,10 +664,36 @@ void SlagalicaProcessor::makePattern (float mutate)
     resizeLocks (probe.numSteps());
 
     auto pattern = PatternTools::generate (settings, random, &current->pattern, mutate, lockedSteps);
+    pattern.knobs = currentKnobValues();
+    lastLiveKnobs = pattern.knobs;
     lastBarsIndex = (int) pBars->load();
     lastGridIndex = (int) pGrid->load();
     lastCycleIndex = (int) pCycle->load();
     applyPattern (pattern, true);
+}
+
+std::vector<std::pair<juce::String, float>> SlagalicaProcessor::currentKnobValues() const
+{
+    std::vector<std::pair<juce::String, float>> values;
+    for (const auto& id : PatternTools::liveKnobIds())
+        values.push_back ({ id, apvts.getRawParameterValue (id)->load() });
+    return values;
+}
+
+void SlagalicaProcessor::applyLiveKnobs()
+{
+    lastLiveKnobs = currentKnobValues();
+    if (current->numSlices() == 0 || (current->pattern.notes.empty() && current->pattern.reserve.empty()))
+        return;
+
+    auto s = std::make_shared<Snapshot> (*current);
+    PatternTools::applySettings (s->pattern, currentGeneratorSettings(), lockedSteps);
+    s->pattern.knobs = lastLiveKnobs;
+    publish (s);
+
+    liveHistoryPending = true;
+    liveQuietTicks = 0;
+    sendChangeMessage();
 }
 
 void SlagalicaProcessor::randomize()   { makePattern (1.0f); }
@@ -704,9 +750,16 @@ void SlagalicaProcessor::applyPattern (const Pattern& pattern, bool addToHistory
             if (auto* p = apvts.getParameter ("cycle"))
                 p->setValueNotifyingHost (p->convertTo0to1 ((float) i));
 
+    // The pattern knobs go back to the values this pattern was made with.
+    for (const auto& [id, value] : pattern.knobs)
+        if (auto* p = apvts.getParameter (id))
+            if (std::abs (apvts.getRawParameterValue (id)->load() - value) > 1.0e-4f)
+                p->setValueNotifyingHost (p->convertTo0to1 (value));
+
     lastBarsIndex = (int) pBars->load();
     lastGridIndex = (int) pGrid->load();
     lastCycleIndex = (int) pCycle->load();
+    lastLiveKnobs = currentKnobValues();
     resizeLocks (pattern.numSteps());
 
     auto s = std::make_shared<Snapshot> (*current);
@@ -972,6 +1025,7 @@ void SlagalicaProcessor::clearPatternAndSlices()
     }
 
     s->pattern.notes.clear();
+    s->pattern.reserve.clear();
     s->pattern.bars = PatternTools::barsFromIndex ((int) pBars->load());
     s->pattern.stepBeats = PatternTools::gridStepBeats ((int) pGrid->load());
     std::fill (lockedSteps.begin(), lockedSteps.end(), 0);
@@ -1468,17 +1522,18 @@ juce::AudioBuffer<float> SlagalicaProcessor::renderPatternAudio (double sampleRa
     const int bendRange = getBendRange();
 
     // Two passes: the second one also holds the tails of the first, so the loop is seamless.
-    struct Event { juce::int64 pos; bool isOn; const PatternNote* note; };
+    struct Event { juce::int64 pos; bool isOn; const PatternNote* note; int velocity; };
     std::vector<Event> events;
     for (int pass = 0; pass < 2; ++pass)
         for (const auto& n : play.notes)
-        {
-            const double on = PatternTools::swingBeat (n.startBeat, play.stepBeats, swing) + pass * lengthBeats;
-            const double off = PatternTools::swingBeat (juce::jmin (lengthBeats, n.startBeat + n.lengthBeats), play.stepBeats, swing)
-                             + pass * lengthBeats;
-            events.push_back ({ (juce::int64) (on * samplesPerBeat), true, &n });
-            events.push_back ({ juce::jmax ((juce::int64) (on * samplesPerBeat) + 1, (juce::int64) (off * samplesPerBeat)), false, &n });
-        }
+            PatternTools::forEachHit (n, play.stepBeats, [&] (double hitStart, double hitLength, int velocity)
+            {
+                const double on = PatternTools::swingBeat (hitStart, play.stepBeats, swing) + pass * lengthBeats;
+                const double off = PatternTools::swingBeat (juce::jmin (lengthBeats, hitStart + hitLength), play.stepBeats, swing)
+                                 + pass * lengthBeats;
+                events.push_back ({ (juce::int64) (on * samplesPerBeat), true, &n, velocity });
+                events.push_back ({ juce::jmax ((juce::int64) (on * samplesPerBeat) + 1, (juce::int64) (off * samplesPerBeat)), false, &n, velocity });
+            });
 
     std::stable_sort (events.begin(), events.end(), [] (const Event& a, const Event& b)
     {
@@ -1519,7 +1574,7 @@ juce::AudioBuffer<float> SlagalicaProcessor::renderPatternAudio (double sampleRa
 
         e.startVoice (noteNumber, slice, snap->sliceRange (slice),
                       makeNoteParams (*snap, slice, (float) juce::jlimit (-bendRange, bendRange, ev.note->pitch),
-                                      ev.note->velocity / 127.0f, ev.note->reverse, ev.note->startOffset, ev.note->stutter, bpm));
+                                      ev.velocity / 127.0f, ev.note->reverse, ev.note->startOffset, ev.note->stutter, bpm));
     }
 
     if (position < length * 2)

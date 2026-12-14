@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include <vector>
+#include <array>
 #include <cmath>
 
 // One note of a Slagalica pattern. Times are in quarter-note beats (4/4 assumed).
@@ -18,8 +19,21 @@ struct PatternNote
     float probability = 1.0f; // 0..1 chance that the note plays each time it comes around
     float startOffset = 0.0f; // 0..0.9 of the slice skipped at the start
     int stutter = 0;          // 0 = off, else index into PatternTools::stutterNames()
+    int ratchet = 0;          // 0 = off, else 2..4 fast hits inside the step
 
-    bool hasExpression() const { return reverse || probability < 0.999f || startOffset > 0.001f || stutter > 0; }
+    // Live knobs: random rolls fixed when the note is made, so the pattern knobs can
+    // change a note later without changing the pattern (see PatternTools::applySettings).
+    enum Dna { dnaDensity = 0, dnaSlice, dnaRepeat, dnaPitchU, dnaPitchV, dnaReverse, dnaProbU, dnaProbV,
+               dnaOffsetU, dnaOffsetV, dnaStutterU, dnaStutterV, dnaRatchetU, dnaRatchetV, dnaHuman, dnaCount };
+    // Attributes set by hand; the knobs leave them alone.
+    enum Manual { manSlice = 1, manPitch = 2, manReverse = 4, manProb = 8, manOffset = 16, manStutter = 32,
+                  manRatchet = 64, manVelocity = 128 };
+
+    bool live = false;        // false = a fixed note (drawn by hand, or from an older version)
+    int manual = 0;
+    std::array<float, dnaCount> dna {};
+
+    bool hasExpression() const { return reverse || probability < 0.999f || startOffset > 0.001f || stutter > 0 || ratchet > 0; }
 
     bool operator== (const PatternNote& o) const
     {
@@ -27,7 +41,7 @@ struct PatternNote
             && std::abs (lengthBeats - o.lengthBeats) < 1.0e-9 && pitch == o.pitch
             && velocity == o.velocity && fixedLength == o.fixedLength
             && reverse == o.reverse && std::abs (probability - o.probability) < 1.0e-4f
-            && std::abs (startOffset - o.startOffset) < 1.0e-4f && stutter == o.stutter;
+            && std::abs (startOffset - o.startOffset) < 1.0e-4f && stutter == o.stutter && ratchet == o.ratchet;
     }
     bool operator!= (const PatternNote& o) const { return ! operator== (o); }
 };
@@ -38,6 +52,8 @@ struct Pattern
     int bars = 1;
     double stepBeats = 0.25;  // grid step the pattern was made with
     int cycleSteps = 0;       // polymeter: a figure of this many steps repeats over the bars (0 = off)
+    std::vector<PatternNote> reserve;   // notes hidden by DENSITY; they come back when it goes up
+    std::vector<std::pair<juce::String, float>> knobs;   // pattern knob values this pattern was made with
 
     double lengthBeats() const { return bars * 4.0; }
     int numSteps() const      { return juce::jmax (1, juce::roundToInt (lengthBeats() / stepBeats)); }
@@ -80,6 +96,29 @@ namespace PatternTools
 
     juce::StringArray barNames();
     int barsFromIndex (int index);
+
+    // The pattern knobs, by parameter id. They change a pattern live (applySettings).
+    const juce::StringArray& liveKnobIds();
+
+    // Re-derives every live note from its rolls with the given knobs: which notes are shown (DENSITY),
+    // slice (REPEAT), pitch, reverse, probability, offset, stutter, ratchet, velocity and length (GATE).
+    // Notes on locked steps and attributes set by hand are kept.
+    void applySettings (Pattern& pattern, const GeneratorSettings& settings, const std::vector<char>& lockedSteps = {});
+
+    // Calls f (startBeat, lengthBeats, velocity) for every hit of a note (several for a ratchet).
+    template <typename F>
+    void forEachHit (const PatternNote& n, double stepBeats, F&& f)
+    {
+        if (n.ratchet < 2)
+        {
+            f (n.startBeat, n.lengthBeats, n.velocity);
+            return;
+        }
+
+        const double sub = juce::jmin (n.lengthBeats, stepBeats) / n.ratchet;
+        for (int k = 0; k < n.ratchet; ++k)
+            f (n.startBeat + k * sub, sub * 0.9, juce::jlimit (1, 127, n.velocity - k * 10));
+    }
 
     // Makes a pattern. With a base pattern of the same length and grid:
     //  - locked steps keep exactly what the base has there (a note or a rest),

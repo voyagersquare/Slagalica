@@ -53,6 +53,8 @@ public:
 
     void rechop (bool makePatternIfEmpty = false);
     void randomize();
+    // Pattern knobs change the current pattern live; this applies them now (e.g. after a note is reset to the knobs).
+    void applyLiveKnobs();
     void variate();
     void setPattern (const Pattern& newPattern, bool addToHistory = true);
     void commitPatternToHistory();
@@ -155,6 +157,7 @@ private:
     void pushHistory (const Pattern& pattern);
     void resizeLocks (int numSteps);
     void rebuildSong();
+    std::vector<std::pair<juce::String, float>> currentKnobValues() const;
     SamplerEngine::Settings engineSettings() const;
 
     void applyStretchResult (std::shared_ptr<juce::AudioBuffer<float>> result, const juce::AudioBuffer<float>* source,
@@ -210,6 +213,10 @@ private:
     float hostProbability = 1.0f, hostOffset = 0.0f;
     int hostStutter = 0;
     juce::Random audioRandom;
+
+    std::vector<std::pair<juce::String, float>> lastLiveKnobs;
+    bool liveHistoryPending = false;
+    int liveQuietTicks = 0;
 
     bool songMode = false;
     juce::String songChain { "AB" };

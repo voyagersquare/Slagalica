@@ -352,15 +352,23 @@ int main (int argc, char** argv)
 
         g.humanize = 0.0f; g.ratchet = 1.0f;
         p = PatternTools::generate (g, r);
-        bool groupsOk = true;
-        for (int st = 0; st < p.numSteps(); ++st)
+        bool groupsOk = (int) p.notes.size() == p.numSteps();
+        int hits = 0;
+        for (auto& n : p.notes)
         {
-            int count = 0;
-            for (auto& n : p.notes) if (p.stepOf (n) == st) { ++count; groupsOk &= n.fixedLength && n.lengthBeats < 0.25; }
-            groupsOk &= count >= 2 && count <= 4;
+            groupsOk &= n.ratchet >= 2 && n.ratchet <= 4;
+            hits += n.ratchet;
         }
         check (groupsOk, "ratchet 100% turns every step into a 2-4 hit roll");
+        {
+            int noteOns = 0;
+            auto mf = PatternTools::toMidiFile (p, 36, 24, 120.0, 0.0f);
+            for (auto* e : *mf.getTrack (0)) noteOns += e->message.isNoteOn() ? 1 : 0;
+            check (noteOns == hits, "MIDI export plays every ratchet hit (" + juce::String (noteOns) + ")");
+        }
 
+        g.ratchet = 0.0f;
+        p = PatternTools::generate (g, r);
         auto straight = PatternTools::toMidiFile (p, 36, 24, 120.0, 0.0f);
         auto swung = PatternTools::toMidiFile (p, 36, 24, 120.0, 1.0f);
         double firstOffStraight = -1, firstOffSwung = -1;
@@ -675,6 +683,100 @@ int main (int argc, char** argv)
 
         auto copy = PatternTools::fromValueTree (PatternTools::toValueTree (ex));
         check (copy == ex, "note expression is saved with the pattern");
+    }
+
+    std::cout << "Live knobs (change the pattern without a new one)" << std::endl;
+    {
+        GeneratorSettings g;
+        g.numSlices = 16;
+        g.bars = 2;
+        g.density = 0.5f;
+        g.repeat = 0.2f;
+        juce::Random rnd (11);
+        const auto base = PatternTools::generate (g, rnd);
+
+        auto starts = [] (const Pattern& p)
+        {
+            std::vector<std::pair<double, int>> v;
+            for (const auto& n : p.notes) v.push_back ({ n.startBeat, n.slice });
+            return v;
+        };
+
+        auto p = base;
+        auto s2 = g;
+        s2.stutter = 0.5f;
+        s2.reverse = 0.5f;
+        s2.probability = 0.5f;
+        PatternTools::applySettings (p, s2);
+        int stutters = 0, reversed = 0;
+        for (const auto& n : p.notes) { stutters += n.stutter > 0; reversed += n.reverse; }
+        check (starts (p) == starts (base) && stutters > 0 && reversed > 0,
+               "STUTTER / REVERSE / PROB up: same notes, now with effects (" + juce::String (stutters) + " stutters)");
+        PatternTools::applySettings (p, g);
+        check (p == base, "knobs back down: exactly the old pattern");
+
+        auto dense = g;
+        dense.density = 0.9f;
+        auto p2 = base;
+        PatternTools::applySettings (p2, dense);
+        bool superset = p2.notes.size() > base.notes.size();
+        for (const auto& n : base.notes)
+        {
+            bool found = false;
+            for (const auto& m : p2.notes) found |= std::abs (m.startBeat - n.startBeat) < 1.0e-9;
+            superset &= found;
+        }
+        check (superset, "DENSITY up adds notes, the old ones stay (" + juce::String ((int) base.notes.size()) + " -> "
+                             + juce::String ((int) p2.notes.size()) + ")");
+        PatternTools::applySettings (p2, g);
+        check (p2 == base, "DENSITY back down: exactly the old pattern");
+
+        auto p3 = base;
+        p3.notes[1].manual |= PatternNote::manStutter;
+        p3.notes[1].stutter = 0;
+        auto all = g;
+        all.stutter = 1.0f;
+        PatternTools::applySettings (p3, all);
+        check (p3.notes[1].stutter == 0 && p3.notes[2].stutter > 0, "a stutter set by hand stays when the knob moves");
+
+        std::vector<char> locks ((size_t) base.numSteps(), 0);
+        const int lockedStep = base.stepOf (base.notes[3]);
+        locks[(size_t) lockedStep] = 1;
+        auto p4 = base;
+        PatternTools::applySettings (p4, all, locks);
+        bool lockedKept = false;
+        for (const auto& n : p4.notes)
+            if (p4.stepOf (n) == lockedStep)
+                lockedKept = n.stutter == 0;
+        check (lockedKept, "a locked step is not changed by the knobs");
+
+        auto round = PatternTools::fromValueTree (PatternTools::toValueTree (base));
+        auto round2 = round;
+        PatternTools::applySettings (round2, dense);
+        auto denseBase = base;
+        PatternTools::applySettings (denseBase, dense);
+        check (round == base && round2 == denseBase && round.reserve.size() == base.reserve.size(),
+               "saved patterns keep their rolls and hidden notes");
+
+        // In the plugin: turning STUTTER while the pattern plays.
+        setParam (proc, "stutter", 0.0f);
+        setParam (proc, "density", 60.0f);
+        proc.randomize();
+        const auto before = proc.getCurrent()->pattern;
+        const int historyBefore = proc.getHistorySize();
+        setParam (proc, "stutter", 70.0f);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const auto after = proc.getCurrent()->pattern;
+        int afterStutters = 0;
+        for (const auto& n : after.notes) afterStutters += n.stutter > 0;
+        check (starts (after) == starts (before) && afterStutters > 0, "plugin: STUTTER knob changes the playing pattern live");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+        check (proc.getHistorySize() == historyBefore + 1, "the live change goes into the history once");
+        proc.historyBack();
+        check (proc.getCurrent()->pattern == before && proc.apvts.getRawParameterValue ("stutter")->load() < 0.5f,
+               "undo brings back the pattern and the STUTTER knob");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        check (proc.getCurrent()->pattern == before, "undo does not re-apply the knobs");
     }
 
     std::cout << "Engine: reverse / offset / stutter / slice ADSR" << std::endl;
@@ -1027,6 +1129,7 @@ int main (int argc, char** argv)
         setParam (proc, "stutter", 12.0f);
         setParam (proc, "offset", 12.0f);
         setParam (proc, "scale", 2.0f);
+        setParam (proc, "ratchet", 15.0f);
         proc.randomize();
         SliceSettings look;
         look.reverse = true;
