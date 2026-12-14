@@ -133,8 +133,8 @@ private:
 
     // Sampler
     Knob volume, attack, release, bendRange, rootNote;
-    juce::TextButton monoButton, oneShotButton;
-    std::unique_ptr<ButtonAttachment> monoAttachment, oneShotAttachment;
+    juce::TextButton monoButton, oneShotButton, thruButton;
+    std::unique_ptr<ButtonAttachment> monoAttachment, oneShotAttachment, thruAttachment;
 
     // Piano roll
     juce::Viewport rollViewport;

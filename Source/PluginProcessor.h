@@ -218,6 +218,7 @@ private:
     std::atomic<float>* pRootNote = nullptr;
     std::atomic<float>* pMono = nullptr;
     std::atomic<float>* pOneShot = nullptr;
+    std::atomic<float>* pPlayThru = nullptr;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (SlagalicaProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaProcessor)

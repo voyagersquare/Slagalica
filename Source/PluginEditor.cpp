@@ -140,13 +140,22 @@ MainView::MainView (SlagalicaProcessor& p)
     monoButton.setColour (juce::TextButton::buttonOnColourId, Colours::magenta);
     oneShotButton.setColour (juce::TextButton::buttonColourId, Colours::magenta);
     oneShotButton.setColour (juce::TextButton::buttonOnColourId, Colours::magenta);
-    setupButton (monoButton, "MONO", "Novi slice prekida prethodni (klasicno za rezane breakove)");
+    thruButton.setColour (juce::TextButton::buttonColourId, Colours::magenta);
+    thruButton.setColour (juce::TextButton::buttonOnColourId, Colours::magenta);
+    setupButton (monoButton, "MONO", "Ukljuceno: svaka nova nota odmah prekida prethodni slice (jedan glas, klasicno za breakove). "
+                                     "Iskljuceno: slice-ovi se preklapaju. Razlika se cuje kad se zvukovi preklapaju (THRU, 1-SHOT, dugi release).");
     monoButton.setClickingTogglesState (true);
     monoAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "mono", monoButton);
 
-    setupButton (oneShotButton, "1-SHOT", "Slice svira do kraja bez obzira na duljinu note");
+    setupButton (oneShotButton, "1-SHOT", "Ukljuceno: duljina note se ignorira, zvuk svira do kraja (do markera, ili s THRU do kraja samplea). "
+                                          "Iskljuceno: zvuk traje koliko i nota.");
     oneShotButton.setClickingTogglesState (true);
     oneShotAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "oneShot", oneShotButton);
+
+    setupButton (thruButton, "THRU", "Playthrough. Ukljuceno: duga nota nastavlja svirati preko markera u sljedece slice-ove. "
+                                     "Iskljuceno: svaki slice staje na svom markeru.");
+    thruButton.setClickingTogglesState (true);
+    thruAttachment = std::make_unique<ButtonAttachment> (processor.apvts, "playThru", thruButton);
 
     // Piano roll
     rollViewport.setViewedComponent (&pianoRoll, false);
@@ -365,11 +374,12 @@ void MainView::resized()
     {
         auto inner = samplerPanel.reduced (12).withTrimmedTop (16);
         auto toggles = inner.removeFromRight (74);
-        const int gap = (toggles.getHeight() - 60) / 3;
-        toggles.removeFromTop (gap);
-        monoButton.setBounds (toggles.removeFromTop (30));
-        toggles.removeFromTop (gap);
-        oneShotButton.setBounds (toggles.removeFromTop (30));
+        const int gap = (toggles.getHeight() - 3 * 28) / 4;
+        for (auto* b : { &monoButton, &oneShotButton, &thruButton })
+        {
+            toggles.removeFromTop (gap);
+            b->setBounds (toggles.removeFromTop (28));
+        }
 
         inner.removeFromRight (6);
         const int w = inner.getWidth() / 5;

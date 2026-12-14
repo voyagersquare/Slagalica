@@ -21,6 +21,7 @@ public:
         float releaseMs = 20.0f;
         bool mono = true;
         bool oneShot = false;
+        bool playThrough = true;   // keep playing past the slice end into the next slices
     };
     void setSettings (const Settings& s)  { settings = s; }
 

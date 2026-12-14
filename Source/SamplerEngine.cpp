@@ -64,7 +64,9 @@ void SamplerEngine::startVoice (int tag, int slice, juce::Range<int> range, floa
     v.tag = tag;
     v.slice = slice;
     v.start = juce::jmax (0, range.getStart());
-    v.end = juce::jmin (sample->getNumSamples(), range.getEnd());
+    // Playthrough: a held note keeps playing into the following slices (auditions stay on their slice).
+    v.end = (settings.playThrough && tag != auditionTag) ? sample->getNumSamples()
+                                                         : juce::jmin (sample->getNumSamples(), range.getEnd());
     v.pos = (double) v.start;
     v.increment = (sample->sampleRate / hostRate) * std::pow (2.0, (double) semitones / 12.0);
     v.gain = juce::jlimit (0.0f, 1.0f, velocity);

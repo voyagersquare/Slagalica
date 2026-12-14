@@ -53,6 +53,7 @@ SlagalicaProcessor::SlagalicaProcessor()
     pRootNote    = apvts.getRawParameterValue ("rootNote");
     pMono        = apvts.getRawParameterValue ("mono");
     pOneShot     = apvts.getRawParameterValue ("oneShot");
+    pPlayThru    = apvts.getRawParameterValue ("playThru");
 
     publish (std::make_shared<Snapshot>());
     rememberChopSettings();
@@ -120,6 +121,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLa
                                                      })));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "mono", 1 }, "Mono", true));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { "oneShot", 1 }, "One Shot", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "playThru", 1 }, "Play Through", true));
 
     return layout;
 }
@@ -186,6 +188,7 @@ void SlagalicaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     settings.releaseMs = pRelease->load();
     settings.mono = pMono->load() > 0.5f;
     settings.oneShot = pOneShot->load() > 0.5f;
+    settings.playThrough = pPlayThru->load() > 0.5f;
     engine.setSettings (settings);
 
     const int rootNote = getRootNote();

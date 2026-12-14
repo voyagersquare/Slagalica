@@ -65,7 +65,10 @@ Obrada ide u pozadini (`PROCESSING...`), pa plugin ne zastajkuje.
 - Slice 1 svira na noti `ROOT` (zadano **C1**, MIDI nota 36), slice 2 na C#1 i tako dalje kromatski prema gore.
 - Promjena pitcha zapisuje se kao **pitch bend** prije svake note. `BEND` (zadano ±24 polutona) mora
   biti isti kao kad je pattern napravljen.
-- `MONO` – novi slice prekida prethodni (klasično za breakove). `1-SHOT` – slice svira do kraja bez obzira na duljinu note.
+- `THRU` (playthrough, uključeno) – duga nota svira dalje preko markera u sljedeće slice-ove; isključeno = slice staje na svom markeru.
+- `1-SHOT` – duljina note se ignorira: zvuk svira do kraja slicea (s `THRU` do kraja samplea). Isključeno = zvuk traje koliko i nota.
+- `MONO` – svaka nova nota odmah prekida prethodnu (jedan glas, klasično za breakove). Razlika se čuje samo kad se zvukovi
+  preklapaju, npr. s `1-SHOT` + `THRU` ili dugim `RELEASE`.
 - Sample (do 2 minute) sprema se unutar projekta, pa se projekt otvara i kad se originalna datoteka premjesti.
 
 ## Instalacija (Windows)

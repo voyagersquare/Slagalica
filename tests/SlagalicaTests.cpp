@@ -3,6 +3,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "SamplerEngine.h"
 #include "UI/PianoRoll.h"
 #include <iostream>
 #include <set>
@@ -542,6 +543,50 @@ int main (int argc, char** argv)
         proc.setPreviewing (false);
         renderSeconds (proc, 0.5);
         check (renderSeconds (proc, 0.3) < 1.0e-6f, "silent after preview stops");
+    }
+
+    std::cout << "Sampler modes (MONO / 1-SHOT / THRU)" << std::endl;
+    {
+        // A constant signal so the level tells how many voices play.
+        SampleData data;
+        data.sampleRate = 44100.0;
+        data.buffer.setSize (1, 44100);
+        for (int i = 0; i < 44100; ++i)
+            data.buffer.setSample (0, i, 0.25f);
+
+        auto run = [&data] (bool mono, bool oneShot, bool thru, bool secondNote, bool noteOff, int probeAt)
+        {
+            SamplerEngine e;
+            e.prepare (44100.0);
+            e.setSample (&data);
+            SamplerEngine::Settings st;
+            st.mono = mono;
+            st.oneShot = oneShot;
+            st.playThrough = thru;
+            e.setSettings (st);
+
+            juce::AudioBuffer<float> out (1, 20000);
+            out.clear();
+            e.startVoice (36, 0, { 0, 2000 }, 0.0f, 1.0f);   // slice 1 = first 2000 samples
+            e.render (out, 0, 1000);
+            if (secondNote)
+                e.startVoice (37, 1, { 2000, 4000 }, 0.0f, 1.0f);
+            e.render (out, 1000, 4000);
+            if (noteOff)
+            {
+                e.releaseTag (36);
+                e.releaseTag (37);
+            }
+            e.render (out, 5000, 15000);
+            return out.getSample (0, probeAt);
+        };
+
+        check (run (true, false, false, false, false, 3000) == 0.0f, "THRU off: a long note stops at the slice end");
+        check (std::abs (run (true, false, true, false, false, 3000) - 0.25f) < 1.0e-3f, "THRU on: a long note keeps playing into the next slice");
+        check (run (true, false, true, false, true, 8000) == 0.0f, "THRU + gate: the sound stops at note-off");
+        check (std::abs (run (true, true, true, false, true, 8000) - 0.25f) < 1.0e-3f, "1-SHOT: note-off is ignored, it plays on");
+        check (std::abs (run (false, true, true, true, false, 3000) - 0.5f) < 1.0e-3f, "MONO off: two notes overlap (double level)");
+        check (std::abs (run (true, true, true, true, false, 3000) - 0.25f) < 1.0e-3f, "MONO on: the new note cuts the previous one");
     }
 
     std::cout << "State" << std::endl;
