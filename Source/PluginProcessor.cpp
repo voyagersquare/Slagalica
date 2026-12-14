@@ -41,6 +41,8 @@ SlagalicaProcessor::SlagalicaProcessor()
     pPitchRange  = apvts.getRawParameterValue ("pitchRange");
     pGate        = apvts.getRawParameterValue ("gate");
     pSwing       = apvts.getRawParameterValue ("swing");
+    pStretchMode = apvts.getRawParameterValue ("stretchMode");
+    pStretchBars = apvts.getRawParameterValue ("stretchBars");
     pHumanize    = apvts.getRawParameterValue ("humanize");
     pRatchet     = apvts.getRawParameterValue ("ratchet");
     pVariation   = apvts.getRawParameterValue ("variation");
@@ -60,6 +62,8 @@ SlagalicaProcessor::SlagalicaProcessor()
 SlagalicaProcessor::~SlagalicaProcessor()
 {
     stopTimer();
+    ++stretchGeneration;   // makes a running stretch stop early
+    stretchPool.removeAllJobs (true, 10000);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLayout()
@@ -97,6 +101,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlagalicaProcessor::createLa
                                                        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f, percent));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "variation", 1 }, "Variation",
                                                        NormalisableRange<float> (1.0f, 100.0f, 1.0f), 25.0f, percent));
+
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "stretchMode", 1 }, "Stretch Mode", TimeStretch::modeNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "stretchBars", 1 }, "Stretch Bars", TimeStretch::barNames(), 0));
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volume",
                                                        NormalisableRange<float> (-48.0f, 6.0f, 0.1f), 0.0f, db));
@@ -387,6 +394,32 @@ void SlagalicaProcessor::timerCallback()
         graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(),
                                          [] (const std::shared_ptr<const Snapshot>& s) { return s.use_count() <= 1; }),
                          graveyard.end());
+    }
+
+    // Time stretch: follow the stretch controls and the host tempo.
+    {
+        const int sMode = (int) pStretchMode->load();
+        const int sBars = (int) pStretchBars->load();
+        const double bpm = hostBpm.load();
+
+        if (sMode != lastStretchMode || sBars != lastStretchBarsIndex)
+        {
+            requestStretch();
+        }
+        else if (sMode != TimeStretch::off && current->sample != nullptr && std::abs (bpm - lastStretchBpm) > 0.01)
+        {
+            // Wait until the tempo stops moving before stretching again.
+            if (std::abs (bpm - pendingBpm) < 1.0e-6)
+            {
+                if (++bpmStableTicks >= 3)
+                    requestStretch();
+            }
+            else
+            {
+                pendingBpm = bpm;
+                bpmStableTicks = 0;
+            }
+        }
     }
 
     const int mode = getChopMode();
@@ -817,6 +850,150 @@ void SlagalicaProcessor::setPreviewing (bool shouldPreview)
 }
 
 //==============================================================================
+int SlagalicaProcessor::resolveStretchBars (double originalSeconds, double bpm) const
+{
+    const int index = (int) pStretchBars->load();
+    return index == 0 ? TimeStretch::autoBars (originalSeconds, bpm) : TimeStretch::barsFromIndex (index);
+}
+
+SlagalicaProcessor::StretchInfo SlagalicaProcessor::getStretchInfo() const
+{
+    StretchInfo info;
+    info.busy = stretchBusy;
+    info.mode = (int) pStretchMode->load();
+    info.targetBpm = hostBpm.load();
+
+    if (auto sample = current->sample)
+    {
+        const double seconds = sample->getOriginalSeconds();
+        info.bars = resolveStretchBars (seconds, info.targetBpm);
+        info.sourceBpm = info.bars * 240.0 / juce::jmax (1.0e-6, seconds);
+        info.ratio = TimeStretch::targetSeconds (info.bars, info.targetBpm) / juce::jmax (1.0e-6, seconds);
+    }
+
+    return info;
+}
+
+void SlagalicaProcessor::requestStretch()
+{
+    const int mode = (int) pStretchMode->load();
+    const double bpm = hostBpm.load();
+
+    lastStretchMode = mode;
+    lastStretchBarsIndex = (int) pStretchBars->load();
+    lastStretchBpm = bpm;
+    pendingBpm = bpm;
+    bpmStableTicks = 0;
+
+    auto sample = current->sample;
+    const int generation = ++stretchGeneration;
+
+    if (sample == nullptr)
+    {
+        stretchBusy = false;
+        return;
+    }
+
+    // Always stretch from the untouched audio.
+    std::shared_ptr<const juce::AudioBuffer<float>> source = sample->original != nullptr
+        ? sample->original
+        : std::shared_ptr<const juce::AudioBuffer<float>> (sample, &sample->buffer);
+
+    if (mode == TimeStretch::off)
+    {
+        stretchBusy = false;
+        if (sample->original != nullptr)
+            applyStretchResult (std::make_shared<juce::AudioBuffer<float>> (*source), source.get(), source, mode, 1.0);
+        else
+            sendChangeMessage();
+        return;
+    }
+
+    const double seconds = source->getNumSamples() / sample->sampleRate;
+    const double ratio = TimeStretch::targetSeconds (resolveStretchBars (seconds, bpm), bpm) / juce::jmax (1.0e-6, seconds);
+
+    if (sample->original != nullptr && sample->stretchMode == mode && std::abs (sample->stretchRatio - ratio) < 1.0e-6)
+    {
+        stretchBusy = false;
+        sendChangeMessage();
+        return;
+    }
+
+    stretchBusy = true;
+    sendChangeMessage();
+
+    const double sampleRate = sample->sampleRate;
+    juce::WeakReference<SlagalicaProcessor> weak (this);
+
+    stretchPool.addJob ([this, weak, generation, source, sampleRate, mode, ratio]
+    {
+        auto aborted = [this, generation] { return stretchGeneration.load() != generation; };
+        auto result = std::make_shared<juce::AudioBuffer<float>> (
+            TimeStretch::process (*source, sampleRate, (TimeStretch::Mode) mode, ratio, aborted));
+
+        if (aborted() || result->getNumSamples() == 0)
+            return;
+
+        juce::MessageManager::callAsync ([weak, generation, result, source, mode, ratio]
+        {
+            if (auto* p = weak.get())
+                if (p->stretchGeneration.load() == generation)
+                    p->applyStretchResult (result, source.get(), source, mode, ratio);
+        });
+    });
+}
+
+void SlagalicaProcessor::applyStretchResult (std::shared_ptr<juce::AudioBuffer<float>> result, const juce::AudioBuffer<float>* source,
+                                             std::shared_ptr<const juce::AudioBuffer<float>> sourceOwner, int mode, double ratio)
+{
+    auto sample = current->sample;
+    stretchBusy = false;
+
+    // Ignore results for a sample that has been replaced meanwhile.
+    if (sample == nullptr || &sample->getOriginal() != source)
+    {
+        sendChangeMessage();
+        return;
+    }
+
+    auto data = std::make_shared<SampleData>();
+    data->sampleRate = sample->sampleRate;
+    data->filePath = sample->filePath;
+    data->name = sample->name;
+    data->stretchMode = mode;
+
+    if (mode == TimeStretch::off)
+    {
+        data->buffer = std::move (*result);
+        data->stretchRatio = 1.0;
+    }
+    else
+    {
+        data->buffer = std::move (*result);
+        data->original = sourceOwner;
+        data->stretchRatio = ratio;
+    }
+
+    // Slices follow the audio.
+    const double scale = data->stretchRatio / sample->stretchRatio;
+    auto scaleAll = [scale, &data] (std::vector<int>& starts)
+    {
+        for (auto& v : starts)
+            v = (int) std::llround (v * scale);
+        Slicer::tidy (starts, data->getNumSamples(), 1);
+    };
+
+    auto s = std::make_shared<Snapshot> (*current);
+    s->sample = data;
+    scaleAll (s->sliceStarts);
+    if (! lazyMarkers.empty())
+        scaleAll (lazyMarkers);
+
+    publish (s);
+    sendChangeMessage();
+}
+
+//==============================================================================
 std::shared_ptr<SampleData> SlagalicaProcessor::readSample (juce::AudioFormatReader& reader, const juce::String& path) const
 {
     constexpr double maxSeconds = 600.0;
@@ -872,22 +1049,28 @@ bool SlagalicaProcessor::loadFile (const juce::File& file, juce::String& error)
     publish (s);
 
     rechop (true);   // chops the new sample and makes a first pattern
+
+    if ((int) pStretchMode->load() != TimeStretch::off)
+        requestStretch();
+    else
+        lastStretchMode = TimeStretch::off;
+
     return true;
 }
 
-juce::MemoryBlock SlagalicaProcessor::encodeFlac (const SampleData& sample)
+juce::MemoryBlock SlagalicaProcessor::encodeFlac (const juce::AudioBuffer<float>& audio, double sampleRate)
 {
     juce::MemoryBlock block;
     juce::FlacAudioFormat flac;
 
     std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::MemoryOutputStream> (block, false);
     auto options = juce::AudioFormatWriterOptions{}
-                       .withSampleRate (sample.sampleRate)
+                       .withSampleRate (sampleRate)
                        .withNumChannels (2)
                        .withBitsPerSample (24);
 
     if (auto writer = flac.createWriterFor (stream, options))
-        writer->writeFromAudioSampleBuffer (sample.buffer, 0, sample.getNumSamples());
+        writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
     else
         block.reset();
 
@@ -906,16 +1089,24 @@ void SlagalicaProcessor::getStateInformation (juce::MemoryBlock& destData)
         state.setProperty ("name", sample->name, nullptr);
 
         // Short samples are stored inside the project, so it opens even if the file moved.
-        if (sample->getLengthSeconds() <= 120.0)
+        if (sample->getOriginalSeconds() <= 120.0)
         {
-            auto flac = encodeFlac (*sample);
+            auto flac = encodeFlac (sample->getOriginal(), sample->sampleRate);
             if (flac.getSize() > 0)
                 state.setProperty ("audio", flac, nullptr);
         }
     }
 
-    state.setProperty ("slices", joinInts (current->sliceStarts), nullptr);
-    state.setProperty ("lazy", joinInts (lazyMarkers), nullptr);
+    // Slices are stored for the original (unstretched) audio.
+    const double ratio = current->sample != nullptr ? current->sample->stretchRatio : 1.0;
+    auto unstretched = [ratio] (std::vector<int> v)
+    {
+        for (auto& x : v)
+            x = (int) std::llround (x / ratio);
+        return v;
+    };
+    state.setProperty ("slices", joinInts (unstretched (current->sliceStarts)), nullptr);
+    state.setProperty ("lazy", joinInts (unstretched (lazyMarkers)), nullptr);
     state.appendChild (PatternTools::toValueTree (current->pattern), nullptr);
 
     juce::String locks;
@@ -1006,6 +1197,15 @@ void SlagalicaProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     publish (s);
     rememberChopSettings();
+
+    if (sample != nullptr && (int) pStretchMode->load() != TimeStretch::off)
+        requestStretch();
+    else
+    {
+        lastStretchMode = (int) pStretchMode->load();
+        lastStretchBarsIndex = (int) pStretchBars->load();
+    }
+
     sendChangeMessage();
 }
 

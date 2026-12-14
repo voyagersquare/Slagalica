@@ -43,6 +43,23 @@ Pattern se može i ručno urediti u piano rollu:
 `CLEAR` isprazni piano roll: u Equal modu ostaje odabrani broj redova (sliceova), a Lazy i Transient
 se vraćaju na 8 jednakih dijelova (8 praznih redova). Ctrl+Z vraća obrisani pattern.
 
+## Time stretch
+
+Red `TIME STRETCH` ispod waveforma rasteže ili sabija **cijeli sample** tako da traje točno
+1, 2, 4, 8 ili 16 taktova u tempu DAW-a (`Auto` sam odabere najbliži broj taktova).
+Kad promijeniš tempo u DAW-u, sample se automatski ponovno prilagodi. Sliceovi i markeri prate audio,
+a original ostaje sačuvan: `Off` vraća originalni sample.
+
+| Mod | Za što | Algoritam |
+|---|---|---|
+| **Beats (drums)** | bubnjevi, loopovi, perkusije | sample se reže na transijentima; prvih 25 ms svakog udarca kopira se netaknuto (attack ostaje oštar), rasteže se samo rep udarca (WSOLA), a svaki udarac pada točno na novo mjesto u ritmu |
+| **Tonal (melodic)** | melodije, akordi, vokali, padovi | fazni vokoder [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT) – visina tona ostaje ista, bez "metalnog" zvuka |
+| **Re-Pitch** | vinil / sampler efekt | promjena brzine – mijenja se i tempo i visina tona (kvalitetno resamplanje) |
+
+Info traka prikazuje originalni tempo sample-a, tempo DAW-a i omjer (npr. `1 BAR // 100.0 BPM -> 120.0 BPM // x0.83`).
+Najbolje zvuči između x0.75 i x1.5; izvan toga info postaje ružičast – probaj drugi broj taktova.
+Obrada ide u pozadini (`PROCESSING...`), pa plugin ne zastajkuje.
+
 ## MIDI mapiranje
 
 - Slice 1 svira na noti `ROOT` (zadano **C1**, MIDI nota 36), slice 2 na C#1 i tako dalje kromatski prema gore.
@@ -60,7 +77,7 @@ se vraćaju na 8 jednakih dijelova (8 praznih redova). Ctrl+Z vraća obrisani pa
 
 ## Build iz izvornog koda
 
-Potrebno: CMake 3.22+ i Visual Studio 2022 (C++). JUCE 8.0.9 se preuzima automatski.
+Potrebno: CMake 3.24+ i Visual Studio 2022 (C++). JUCE 8.0.9 i Signalsmith Stretch se preuzimaju automatski.
 
 ```bash
 cmake -B build
@@ -76,6 +93,7 @@ Testovi: `cmake -B build -DSLAGALICA_BUILD_TESTS=ON`, zatim build i pokretanje `
 |---|---|
 | `Source/PluginProcessor.*` | parametri, rezanje, randomize, preview, spremanje stanja |
 | `Source/Slicer.*` | rezanje na jednake dijelove i detekcija transijenata |
+| `Source/TimeStretch.*` | time stretch: Beats (transijenti + WSOLA), Tonal (Signalsmith), Re-Pitch |
 | `Source/Pattern.*` | generator patterna i MIDI izvoz |
 | `Source/SamplerEngine.*` | reprodukcija sliceova (envelope, pitch, polifonija) |
 | `Source/UI/*` | waveform, piano roll, drag MIDI, izgled |

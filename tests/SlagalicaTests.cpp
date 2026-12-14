@@ -52,6 +52,71 @@ juce::File writeTestLoop (std::vector<int>& hitPositions)
     return file;
 }
 
+// A 2 second sine, for the melodic stretch modes.
+juce::File writeSine (double frequency)
+{
+    constexpr double sr = 44100.0;
+    const int length = (int) (2.0 * sr);
+    juce::AudioBuffer<float> buffer (1, length);
+    for (int i = 0; i < length; ++i)
+        buffer.setSample (0, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * frequency * i / sr));
+
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slagalica_test_sine.wav");
+    file.deleteFile();
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream> (file);
+    auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (1).withBitsPerSample (24));
+    writer->writeFromAudioSampleBuffer (buffer, 0, length);
+    return file;
+}
+
+// Frequency from rising zero crossings in the middle of the buffer.
+double estimateFrequency (const juce::AudioBuffer<float>& b, double sr)
+{
+    const auto* d = b.getReadPointer (0);
+    const int from = b.getNumSamples() / 4, to = b.getNumSamples() * 3 / 4;
+    double first = -1.0, last = -1.0;
+    int crossings = 0;
+
+    for (int i = from; i < to; ++i)
+        if (d[i - 1] < 0.0f && d[i] >= 0.0f)
+        {
+            const double x = i - 1 + d[i - 1] / (d[i - 1] - d[i]);
+            if (first < 0.0) first = x; else ++crossings;
+            last = x;
+        }
+
+    return crossings > 0 ? crossings * sr / (last - first) : 0.0;
+}
+
+struct FakePlayHead : juce::AudioPlayHead
+{
+    double bpm = 100.0;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm (bpm);
+        info.setIsPlaying (false);
+        return info;
+    }
+};
+
+// Lets the timer and the background stretch run until it is finished.
+bool waitForStretch (SlagalicaProcessor& p, int timeoutMs = 20000)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (250);   // the timer picks up changes
+
+    while (juce::Time::getMillisecondCounter() < end)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        if (! p.getStretchInfo().busy)
+            return true;
+    }
+    return false;
+}
+
 void setParam (SlagalicaProcessor& p, const juce::String& id, float value)
 {
     auto* param = p.apvts.getParameter (id);
@@ -498,6 +563,145 @@ int main (int argc, char** argv)
         check ((int) copy.apvts.getRawParameterValue ("pitchRange")->load() == 7, "parameters restored");
         check (copy.isSlotFilled (0) && ! copy.isSlotFilled (1), "memory slots restored");
         loop.withFileExtension ("moved.wav").deleteFile();
+    }
+
+    std::cout << "Time stretch" << std::endl;
+    {
+        check (TimeStretch::autoBars (2.0, 120.0) == 1 && TimeStretch::autoBars (7.5, 120.0) == 4 && TimeStretch::autoBars (2.0, 60.0) == 1,
+               "Auto picks the nearest number of bars");
+        check (std::abs (TimeStretch::targetSeconds (1, 100.0) - 2.4) < 1.0e-9, "1 bar at 100 BPM is 2.4 s");
+
+        std::vector<int> hits2;
+        const auto loop2 = writeTestLoop (hits2);
+        FakePlayHead head;
+
+        SlagalicaProcessor sp;
+        sp.setPlayConfigDetails (0, 2, 44100.0, 512);
+        sp.prepareToPlay (44100.0, 512);
+        sp.setPlayHead (&head);
+        renderSeconds (sp, 0.05);   // reads 100 BPM from the host
+
+        juce::String err;
+        sp.loadFile (loop2, err);
+        setParam (sp, "chopMode", SlagalicaProcessor::chopTransient);
+        sp.rechop();
+        setParam (sp, "stretchBars", 1);   // 1 bar
+        setParam (sp, "stretchMode", TimeStretch::beats);
+        check (waitForStretch (sp), "Beats stretch finishes");
+
+        auto sample = sp.getCurrent()->sample;
+        const int expected = (int) std::llround (2.4 * 44100.0);
+        check (std::abs (sample->getNumSamples() - expected) < 50,
+               "Beats: 2.0 s loop -> 1 bar at 100 BPM = 2.4 s (" + juce::String (sample->getLengthSeconds(), 3) + " s)");
+        check (sample->original != nullptr && sample->original->getNumSamples() == 88200, "original audio is kept");
+
+        {
+            // The hits must land where the tempo says, and their attacks stay sharp.
+            const auto found = Slicer::transients (sample->buffer, sample->sampleRate, 0.5f, 64);
+            int matched = 0;
+            for (auto h : hits2)
+                for (auto f : found)
+                    if (std::abs (f - h * 1.2) < 0.008 * 44100)
+                    {
+                        ++matched;
+                        break;
+                    }
+            check (matched == (int) hits2.size(), "Beats: every hit moved to its new time within 8 ms (" + juce::String (matched) + "/8)");
+
+            float origPeak = 0.0f, newPeak = 0.0f;
+            for (auto h : hits2)
+            {
+                origPeak += sample->original->getMagnitude (0, h, 200);
+                newPeak += sample->buffer.getMagnitude (0, (int) std::llround (h * 1.2), 200);
+            }
+            check (newPeak > origPeak * 0.9f, "Beats: attacks keep their level");
+
+            const auto& starts = sp.getCurrent()->sliceStarts;
+            check (starts.size() == hits2.size() && std::abs (starts[3] - hits2[3] * 1.2) < 0.008 * 44100, "slices follow the stretched audio");
+        }
+
+        // The host tempo changes: the sample follows.
+        head.bpm = 120.0;
+        renderSeconds (sp, 0.05);
+        check (waitForStretch (sp), "re-stretch after a tempo change finishes");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+        waitForStretch (sp);
+        check (std::abs (sp.getCurrent()->sample->getNumSamples() - 88200) < 50, "tempo 120 BPM: back to 2.0 s");
+
+        setParam (sp, "stretchBars", 2);   // 2 bars at 120 = 4 s
+        check (waitForStretch (sp) && std::abs (sp.getCurrent()->sample->getNumSamples() - 176400) < 50, "2 bars at 120 BPM = 4.0 s");
+
+        // State keeps the original audio and the stretch settings.
+        {
+            juce::MemoryBlock state;
+            sp.getStateInformation (state);
+
+            SlagalicaProcessor copy;
+            FakePlayHead head120;
+            head120.bpm = 120.0;
+            copy.setPlayConfigDetails (0, 2, 44100.0, 512);
+            copy.prepareToPlay (44100.0, 512);
+            copy.setPlayHead (&head120);
+            renderSeconds (copy, 0.05);
+            copy.setStateInformation (state.getData(), (int) state.getSize());
+            check (waitForStretch (copy), "restored project stretches again");
+            const auto a = sp.getCurrent();
+            const auto b = copy.getCurrent();
+            check (b->sample->getNumSamples() == a->sample->getNumSamples() && b->sample->original != nullptr
+                       && b->sample->original->getNumSamples() == 88200,
+                   "stretched sample restored from the original audio");
+            bool slicesClose = a->sliceStarts.size() == b->sliceStarts.size();
+            for (size_t i = 0; slicesClose && i < a->sliceStarts.size(); ++i)
+                slicesClose = std::abs (a->sliceStarts[i] - b->sliceStarts[i]) <= 2;
+            check (slicesClose, "slices restored for the stretched audio");
+            copy.setPlayHead (nullptr);
+        }
+
+        setParam (sp, "stretchMode", TimeStretch::off);
+        check (waitForStretch (sp) && sp.getCurrent()->sample->getNumSamples() == 88200 && sp.getCurrent()->sample->original == nullptr,
+               "Off brings back the original sample");
+        check (std::abs (sp.getCurrent()->sliceStarts[3] - hits2[3]) < 0.008 * 44100, "slices go back too");
+
+        // Melodic: Tonal keeps the pitch, Re-Pitch changes it.
+        head.bpm = 100.0;
+        renderSeconds (sp, 0.05);
+        setParam (sp, "stretchBars", 1);
+        setParam (sp, "stretchMode", TimeStretch::tonal);
+        waitForStretch (sp);
+        const auto sine = writeSine (440.0);
+        sp.loadFile (sine, err);
+        check (waitForStretch (sp), "Tonal stretch finishes");
+        {
+            auto s = sp.getCurrent()->sample;
+            const double f = estimateFrequency (s->buffer, s->sampleRate);
+            check (std::abs (s->getNumSamples() - expected) < 50, "Tonal: length 2.4 s (" + juce::String (s->getLengthSeconds(), 3) + " s)");
+            check (std::abs (f - 440.0) < 4.0, "Tonal: pitch stays 440 Hz (" + juce::String (f, 1) + " Hz)");
+
+            const auto* d = s->buffer.getReadPointer (0);
+            float lo = 1.0f, hi = 0.0f;
+            for (int i = s->getNumSamples() / 4; i < s->getNumSamples() * 3 / 4; i += 512)
+            {
+                float m = 0.0f;
+                for (int k = 0; k < 512; ++k)
+                    m = juce::jmax (m, std::abs (d[i + k]));
+                lo = juce::jmin (lo, m);
+                hi = juce::jmax (hi, m);
+            }
+            check (lo > hi * 0.8f, "Tonal: steady level, no warble (" + juce::String (lo, 3) + " / " + juce::String (hi, 3) + ")");
+        }
+
+        setParam (sp, "stretchMode", TimeStretch::repitch);
+        check (waitForStretch (sp), "Re-Pitch finishes");
+        {
+            auto s = sp.getCurrent()->sample;
+            const double f = estimateFrequency (s->buffer, s->sampleRate);
+            check (std::abs (s->getNumSamples() - expected) < 50 && std::abs (f - 440.0 / 1.2) < 3.0,
+                   "Re-Pitch: slower and lower (" + juce::String (f, 1) + " Hz)");
+        }
+
+        sp.setPlayHead (nullptr);
+        sine.deleteFile();
+        loop2.deleteFile();
     }
 
     if (argc > 1)

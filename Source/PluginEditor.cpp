@@ -28,6 +28,22 @@ MainView::MainView (SlagalicaProcessor& p)
     addAndMakeVisible (waveform);
 
     // Chop
+    setupChoice (stretchMode, "stretchMode", "MODE",
+                 "Beats: za bubnjeve (udarci ostaju netaknuti, rastezu se repovi). "
+                 "Tonal: za melodije (fazni vokoder, cuva visinu tona). Re-Pitch: kao vinil, mijenja i visinu.");
+    setupChoice (stretchBars, "stretchBars", "LENGTH", "Na koliko taktova (u tempu DAW-a) se rasteze cijeli sample. Auto = najblizi.");
+    stretchMode.label.setVisible (false);
+    stretchBars.label.setVisible (false);
+
+    stretchTitle.setText ("TIME STRETCH", juce::dontSendNotification);
+    stretchTitle.setFont (SlagalicaLookAndFeel::titleFont (12.0f));
+    stretchTitle.setColour (juce::Label::textColourId, Colours::yellow);
+    addAndMakeVisible (stretchTitle);
+
+    stretchInfo.setFont (SlagalicaLookAndFeel::monoFont (12.0f));
+    stretchInfo.setColour (juce::Label::textColourId, Colours::text.withAlpha (0.7f));
+    addAndMakeVisible (stretchInfo);
+
     setupChoice (chopMode, "chopMode", "CHOP MODE", "Equal: jednaki dijelovi. Lazy: rucni markeri / TAP. Transient: rezanje na udarcima.");
     setupChoice (slices, "slices", "SLICES", "Broj jednakih dijelova (Equal)");
     setupKnob (sensitivity, "sensitivity", "SENS", "Osjetljivost detekcije transijenata", Colours::yellow);
@@ -290,8 +306,21 @@ void MainView::resized()
     }
 
     area.removeFromTop (8);
-    samplePanel = area.removeFromTop (210);
-    waveform.setBounds (samplePanel.reduced (12).withTrimmedTop (14));
+    samplePanel = area.removeFromTop (246);
+    {
+        auto inner = samplePanel.reduced (12).withTrimmedTop (14);
+        stretchRow = inner.removeFromBottom (28);
+        inner.removeFromBottom (6);
+        waveform.setBounds (inner);
+
+        auto r = stretchRow;
+        stretchTitle.setBounds (r.removeFromLeft (118));
+        stretchMode.box.setBounds (r.removeFromLeft (170).reduced (0, 1));
+        r.removeFromLeft (8);
+        stretchBars.box.setBounds (r.removeFromLeft (110).reduced (0, 1));
+        r.removeFromLeft (16);
+        stretchInfo.setBounds (r);
+    }
 
     area.removeFromTop (8);
     auto controls = area.removeFromTop (164);
@@ -384,6 +413,50 @@ void MainView::resized()
 }
 
 //==============================================================================
+void MainView::updateStretchInfo()
+{
+    const auto info = processor.getStretchInfo();
+    const bool hasSample = processor.getCurrent()->sample != nullptr;
+    const bool on = info.mode != TimeStretch::off;
+
+    stretchBars.box.setEnabled (on);
+
+    juce::String text;
+    auto colour = Colours::text.withAlpha (0.7f);
+
+    if (! hasSample)
+        text = "-";
+    else if (! on)
+        text = "OFF // sample svira u originalnom tempu";
+    else if (info.busy)
+    {
+        text = "PROCESSING...";
+        colour = Colours::yellow;
+    }
+    else
+    {
+        text = juce::String (info.bars) + (info.bars == 1 ? " BAR" : " BARS") + " // "
+             + juce::String (info.sourceBpm, 1) + " BPM -> " + juce::String (info.targetBpm, 1) + " BPM // x"
+             + juce::String (info.ratio, 2);
+
+        if (info.mode != TimeStretch::repitch && (info.ratio < 0.75 || info.ratio > 1.5))
+        {
+            text += "  (jako rastezanje - probaj drugi broj taktova)";
+            colour = Colours::magenta;
+        }
+        else
+            colour = Colours::cyan;
+    }
+
+    if (text != lastStretchText)
+    {
+        lastStretchText = text;
+        stretchInfo.setText (text, juce::dontSendNotification);
+        stretchInfo.setColour (juce::Label::textColourId, colour);
+    }
+}
+
+//==============================================================================
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     refreshAll();
@@ -398,6 +471,7 @@ void MainView::refreshAll()
         fileLabel.setText ("> " + snap->sample->name.toUpperCase(), juce::dontSendNotification);
         infoLabel.setText (juce::String (snap->sample->sampleRate, 0) + "HZ // "
                                + juce::String (snap->sample->getLengthSeconds(), 2) + "S // "
+                               + (snap->sample->original != nullptr ? "STRETCH x" + juce::String (snap->sample->stretchRatio, 2) + " // " : juce::String())
                                + juce::String (snap->numSlices()) + " SLICES "
                                + SlagalicaProcessor::noteName (processor.getRootNote()) + "-"
                                + SlagalicaProcessor::noteName (processor.getRootNote() + juce::jmax (0, snap->numSlices() - 1)) + " // "
@@ -432,6 +506,7 @@ void MainView::refreshAll()
     unlockButton.setButtonText (locks > 0 ? "UNLOCK (" + juce::String (locks) + ")" : "UNLOCK");
     unlockButton.setEnabled (locks > 0);
 
+    updateStretchInfo();
     waveform.refresh();
     pianoRoll.refresh();
     resized();   // the piano roll height depends on the number of slices
@@ -449,6 +524,7 @@ void MainView::timerCallback()
 
     waveform.updatePlayhead();
     pianoRoll.updatePlayhead();
+    updateStretchInfo();
 
     if (playingSample && processor.getPlayheadSample() < 0.0)
     {

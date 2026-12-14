@@ -12,6 +12,7 @@ namespace Slicer
     std::vector<int> equal (int numSamples, int numSlices);
 
     // sensitivity: 0 = only the strongest hits, 1 = almost every small hit.
+    // maxNumSlices may be larger than maxSlices for internal use (time stretching).
     std::vector<int> transients (const juce::AudioBuffer<float>& buffer, double sampleRate,
                                  float sensitivity, int maxNumSlices = maxSlices);
 

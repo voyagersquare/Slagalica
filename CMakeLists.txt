@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.24)
 
 project(Slagalica VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -22,6 +22,14 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
+# Signalsmith Stretch (MIT): phase-vocoder time stretching for melodic samples.
+include(FetchContent)
+FetchContent_Declare(signalsmith-stretch
+    GIT_REPOSITORY https://github.com/Signalsmith-Audio/signalsmith-stretch.git
+    GIT_TAG 1.4.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(signalsmith-stretch)
+
 juce_add_plugin(Slagalica
     COMPANY_NAME "VoyagerSquare"
     BUNDLE_ID com.voyagersquare.slagalica
@@ -43,6 +51,7 @@ target_sources(Slagalica PRIVATE
     Source/Slicer.cpp
     Source/Pattern.cpp
     Source/SamplerEngine.cpp
+    Source/TimeStretch.cpp
     Source/UI/SlagalicaLookAndFeel.cpp
     Source/UI/WaveformView.cpp
     Source/UI/PianoRoll.cpp
@@ -60,6 +69,7 @@ target_link_libraries(Slagalica
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
+        signalsmith-stretch
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -79,6 +89,7 @@ if(SLAGALICA_BUILD_TESTS)
         Source/Slicer.cpp
         Source/Pattern.cpp
         Source/SamplerEngine.cpp
+        Source/TimeStretch.cpp
         Source/UI/SlagalicaLookAndFeel.cpp
         Source/UI/WaveformView.cpp
         Source/UI/PianoRoll.cpp
@@ -96,5 +107,6 @@ if(SLAGALICA_BUILD_TESTS)
     target_link_libraries(SlagalicaTests PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
+        signalsmith-stretch
         juce::juce_recommended_config_flags)
 endif()

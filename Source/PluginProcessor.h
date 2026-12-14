@@ -5,6 +5,7 @@
 #include "SampleData.h"
 #include "SamplerEngine.h"
 #include "Slicer.h"
+#include "TimeStretch.h"
 
 class SlagalicaProcessor : public juce::AudioProcessor,
                            public juce::ChangeBroadcaster,
@@ -102,6 +103,19 @@ public:
     int getChopMode() const;
     int getMaxSlices() const;
 
+    // Time stretch: fits the whole sample to N bars at the host tempo.
+    struct StretchInfo
+    {
+        bool busy = false;
+        int mode = 0;
+        int bars = 0;           // resolved (Auto picks one)
+        double sourceBpm = 0.0; // tempo of the original if it is 'bars' long
+        double targetBpm = 0.0;
+        double ratio = 1.0;
+    };
+    StretchInfo getStretchInfo() const;
+    void requestStretch();
+
     bool exportMidi (const juce::File& file) const;
     juce::File writeTempMidiFile() const;
 
@@ -122,8 +136,12 @@ private:
     void pushHistory (const Pattern& pattern);
     void resizeLocks (int numSteps);
 
+    void applyStretchResult (std::shared_ptr<juce::AudioBuffer<float>> result, const juce::AudioBuffer<float>* source,
+                             std::shared_ptr<const juce::AudioBuffer<float>> sourceOwner, int mode, double ratio);
+    int resolveStretchBars (double originalSeconds, double bpm) const;
+
     std::shared_ptr<SampleData> readSample (juce::AudioFormatReader& reader, const juce::String& path) const;
-    static juce::MemoryBlock encodeFlac (const SampleData& sample);
+    static juce::MemoryBlock encodeFlac (const juce::AudioBuffer<float>& audio, double sampleRate);
 
     //==============================================================================
     juce::AudioFormatManager formatManager;
@@ -166,6 +184,13 @@ private:
     std::atomic<double> hostBpm { 120.0 };
     float currentBend = 0.0f;   // -1..1
 
+    // Time stretch runs on a background thread.
+    juce::ThreadPool stretchPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("Slagalica stretch") };
+    std::atomic<int> stretchGeneration { 0 };
+    bool stretchBusy = false;
+    int lastStretchMode = 0, lastStretchBarsIndex = 0, bpmStableTicks = 0;
+    double lastStretchBpm = 0.0, pendingBpm = 0.0;
+
     // Last chop / grid settings, to notice changes.
     int lastChopMode = -1, lastSlicesIndex = -1, lastBarsIndex = -1, lastGridIndex = -1;
     float lastSensitivity = -1.0f;
@@ -181,6 +206,8 @@ private:
     std::atomic<float>* pPitchRange = nullptr;
     std::atomic<float>* pGate = nullptr;
     std::atomic<float>* pSwing = nullptr;
+    std::atomic<float>* pStretchMode = nullptr;
+    std::atomic<float>* pStretchBars = nullptr;
     std::atomic<float>* pHumanize = nullptr;
     std::atomic<float>* pRatchet = nullptr;
     std::atomic<float>* pVariation = nullptr;
@@ -192,5 +219,6 @@ private:
     std::atomic<float>* pMono = nullptr;
     std::atomic<float>* pOneShot = nullptr;
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (SlagalicaProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlagalicaProcessor)
 };

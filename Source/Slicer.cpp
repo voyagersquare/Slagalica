@@ -160,7 +160,7 @@ std::vector<int> transients (const juce::AudioBuffer<float>& buffer, double samp
     }
 
     // Too many hits: keep the strongest ones.
-    maxNumSlices = juce::jlimit (1, maxSlices, maxNumSlices);
+    maxNumSlices = juce::jlimit (1, 4096, maxNumSlices);
     if ((int) candidates.size() > maxNumSlices - 1)
     {
         std::sort (candidates.begin(), candidates.end(), [] (const Candidate& a, const Candidate& b)

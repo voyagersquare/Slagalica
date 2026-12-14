@@ -50,7 +50,7 @@ class MainView : public juce::Component,
 {
 public:
     static constexpr int designWidth = 1360;
-    static constexpr int designHeight = 880;
+    static constexpr int designHeight = 916;
 
     explicit MainView (SlagalicaProcessor& p);
     ~MainView() override;
@@ -106,6 +106,13 @@ private:
 
     // Sample
     WaveformView waveform;
+
+    // Time stretch (bottom row of the sample panel)
+    Choice stretchMode, stretchBars;
+    juce::Label stretchTitle, stretchInfo;
+    juce::Rectangle<int> stretchRow;
+    juce::String lastStretchText;
+    void updateStretchInfo();
 
     // Chop
     Choice chopMode, slices;
